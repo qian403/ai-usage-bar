@@ -1,0 +1,61 @@
+import AppKit
+import SwiftUI
+import UsageCore
+
+extension Calendar {
+    static var mondayFirst: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.firstWeekday = 2
+        return calendar
+    }
+}
+extension Locale { static let taiwan = Locale(identifier: "zh_Hant_TW") }
+
+extension Double {
+    var money: String {
+        formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(self >= 1000 ? 0 : 2)).locale(Locale(identifier: "en_US")))
+    }
+    /// 座標軸刻度：整數不帶小數。
+    var axisMoney: String { self == rounded() ? "$" + Int(self).formatted(.number.locale(Locale(identifier: "en_US"))) : money }
+}
+extension Int {
+    var compact: String { formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).locale(.taiwan)) }
+}
+extension Summary {
+    /// 「+」表示另有模型沒有公開價格。
+    var costText: String { hasPriced ? cost.money + (hasUnpriced && cost > 0 ? "+" : "") : "—" }
+}
+extension Date {
+    var countdown: String {
+        let minutes = max(0, Int(timeIntervalSinceNow / 60))
+        if minutes >= 1440 { return "\(minutes / 1440) 天 \(minutes % 1440 / 60) 小時" }
+        return minutes >= 60 ? "\(minutes / 60) 小時 \(minutes % 60) 分" : "\(minutes) 分"
+    }
+}
+
+/// 固定順序的分類色，淺色與深色各選一階。顏色跟著工具走，不隨排名改變。
+enum Palette {
+    static let slots: [Color] = [
+        (0x257DE0, 0x338CED), (0xF47230, 0xE76624), (0x00B894, 0x00A888), (0xF2A600, 0xD28E05),
+        (0xEE7FAC, 0xE24D8B), (0x008A17, 0x0AAC23), (0x6A4CE2, 0x9887EF), (0xEC4647, 0xEB6263),
+    ].map(dynamic)
+    static let toolOrder = ["codex", "claude", "opencode", "omp", "kilo", "antigravity", "vscode", "pi"]
+
+    static func tool(_ id: String) -> Color { toolOrder.firstIndex(of: id).map { slots[$0] } ?? .gray }
+
+    private static func dynamic(_ pair: (Int, Int)) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? pair.1 : pair.0
+            return NSColor(srgbRed: Double(hex >> 16) / 255, green: Double(hex >> 8 & 255) / 255, blue: Double(hex & 255) / 255, alpha: 1)
+        })
+    }
+}
+
+enum TokenKind: String, CaseIterable, Identifiable {
+    case cacheRead = "Cache read", cacheWrite = "Cache write", input = "Input", output = "Output"
+    var id: String { rawValue }
+    var color: Color { Palette.slots[Self.allCases.firstIndex(of: self)!] }
+    func value(_ t: Tokens) -> Int {
+        switch self { case .input: t.input; case .output: t.output; case .cacheWrite: t.cacheWrite; case .cacheRead: t.cacheRead }
+    }
+}

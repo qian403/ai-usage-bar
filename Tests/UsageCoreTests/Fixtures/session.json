@@ -1,0 +1,11 @@
+{"session":[
+ {"agent":"claude","period":"s1","inputTokens":10,"outputTokens":20,"cacheCreationTokens":30,"cacheReadTokens":40,"totalTokens":100,"totalCost":1.5,
+  "metadata":{"lastActivity":"2026-01-02T03:04:05.678Z"},
+  "modelBreakdowns":[
+   {"modelName":"model-a","inputTokens":4,"outputTokens":10,"cacheCreationTokens":30,"cacheReadTokens":40,"cost":1.5},
+   {"modelName":"model-new","inputTokens":6,"outputTokens":10,"cacheCreationTokens":0,"cacheReadTokens":0,"cost":0,"missingPricing":true}]},
+ {"agent":"opencode","period":"s2","inputTokens":5,"outputTokens":5,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":17,"totalCost":0.2,
+  "modelBreakdowns":[{"modelName":"model-b","inputTokens":5,"outputTokens":5,"cacheCreationTokens":0,"cacheReadTokens":0,"cost":0.2}]},
+ {"agent":"omp","period":"s3","inputTokens":9,"outputTokens":1,"cacheCreationTokens":0,"cacheReadTokens":0,"totalTokens":10,"totalCost":0.3,
+  "modelBreakdowns":[{"modelName":"[omp] host/model-b","inputTokens":2,"outputTokens":1,"cacheCreationTokens":0,"cacheReadTokens":0,"cost":0.1}]}
+]}

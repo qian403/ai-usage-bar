@@ -1,0 +1,5 @@
+{"kind":0,"v":{"version":3,"requests":[{"requestId":"r1","timestamp":1767326400000,"modelId":"host/Free%20X/model-a","result":{"usage":{"promptTokens":100,"completionTokens":10}}}]}}
+{"kind":2,"k":["requests"],"v":[{"requestId":"r2","timestamp":1767326460000,"modelId":"host/Free%20X/model-a"}]}
+{"kind":1,"k":["requests",1,"result"],"v":{"metadata":{"promptTokens":200,"outputTokens":20}}}
+{"kind":1,"k":["customTitle"],"v":"x"}
+{"kind":2,"k":["requests"],"v":[{"requestId":"r3","timestamp":1767326520000,"modelId":"model-c"}]}

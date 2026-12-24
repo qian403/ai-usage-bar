@@ -1,0 +1,6 @@
+{"blocks":[
+ {"id":"a","startTime":"2026-01-02T00:00:00.000Z","endTime":"2026-01-02T05:00:00.000Z","isActive":false,"isGap":false,"costUSD":2,"totalTokens":200,"burnRate":null,"projection":null},
+ {"id":"gap","startTime":"2026-01-02T05:00:00.000Z","endTime":"2026-01-02T10:00:00.000Z","isActive":false,"isGap":true,"costUSD":0,"totalTokens":0,"burnRate":null,"projection":null},
+ {"id":"b","startTime":"2026-01-02T10:00:00.000Z","endTime":"2026-01-02T15:00:00.000Z","isActive":true,"isGap":false,"costUSD":4,"totalTokens":400,
+  "burnRate":{"costPerHour":2,"tokensPerMinute":3.5},"projection":{"remainingMinutes":180,"totalCost":10,"totalTokens":1000}}
+]}

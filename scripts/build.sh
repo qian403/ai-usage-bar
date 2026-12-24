@@ -1,0 +1,36 @@
+#!/bin/bash
+# 建置 build/AI Usage Bar.app。ccusage 原生執行檔從 npm 下載一次，並核對 SHA-512。
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+version=20.1.4
+case "$(uname -m)" in
+  arm64)  arch=arm64; sha=VUnr7mr0JSeR0/ji9C2esWqUP5yI9iKDCjn00uoHQw7FJFzoMHNQtxECpYj2LXrfjWCg2zf2fMhDbJL2p+I3Yg== ;;
+  *) echo "目前只支援 Apple Silicon" >&2; exit 1 ;;
+esac
+grep -q "engineVersion = \"$version\"" Sources/UsageCore/UsageStore.swift
+
+vendor=.build/ccusage-$version
+if [ ! -x "$vendor/package/bin/ccusage" ]; then
+  mkdir -p "$vendor"
+  curl -fsSL "https://registry.npmjs.org/@ccusage/ccusage-darwin-$arch/-/ccusage-darwin-$arch-$version.tgz" -o "$vendor/package.tgz"
+  [ "$(openssl dgst -sha512 -binary "$vendor/package.tgz" | openssl base64 -A)" = "$sha" ] || { echo "ccusage 雜湊不符" >&2; rm "$vendor/package.tgz"; exit 1; }
+  tar -xzf "$vendor/package.tgz" -C "$vendor"
+fi
+
+swift build -c release
+# 在暫存目錄組裝與簽章：Documents 若由 iCloud 管理，會加上讓 codesign 失敗的延伸屬性。
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+app="$stage/AI Usage Bar.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+cp .build/release/AIUsageBar "$app/Contents/MacOS/"
+cp "$vendor/package/bin/ccusage" "$app/Contents/Helpers/"
+cp "$vendor/package/LICENSE" "$app/Contents/Resources/ccusage-LICENSE.txt"
+cp Resources/Info.plist "$app/Contents/"
+codesign --force --sign - "$app/Contents/Helpers/ccusage"
+codesign --force --sign - "$app"
+mkdir -p build
+rm -rf "build/AI Usage Bar.app"
+mv "$app" build/
+echo "$PWD/build/AI Usage Bar.app"
