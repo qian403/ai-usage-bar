@@ -72,7 +72,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect(rows.by(.month).map(\.total) == [10, 20])
         #expect(rows.by(.month).map(\.label) == ["2026-02", "2026-01"])
         #expect(rows.byModel().map(\.id) == ["m"])
-        #expect(rows.byProject().map(\.label).contains("未知"))
+        #expect(rows.byProject().map(\.label).contains("Unknown"))
         #expect(rows.bySession().count == 3)
         #expect(rows.filtered(tool: "codex", from: "2026-01-01", through: "2026-01-31").count == 1)
         #expect(rows.filtered(tool: nil, from: "2026-01-02", through: "2026-01-31").count == 1)
@@ -303,13 +303,13 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         let accounts = groups(["": profile("Claude Code", email: "a@example.com", org: "team"),
                                "aaaaaaaa": profile("Orca", email: "a@example.com", org: "own", name: "a@example.com's Organization")],
                               items: [("", 0), ("aaaaaaaa", 0)])
-        #expect(accounts.map { accounts.title(of: $0) } == ["a@example.com · Acme", "a@example.com · 個人"])
+        #expect(accounts.map { accounts.title(of: $0) } == ["a@example.com · Acme", "a@example.com · Personal"])
     }
     @Test func onlyOldOrphansAreUnused() {
         let known = profile("Claude Code", email: "a@example.com", org: "o")
         let accounts = groups(["": known], items: [("", 90 * day), ("dddddddd", 90 * day), ("eeeeeeee", day)])
         #expect(accounts.map(\.isUnused) == [false, true, false])
-        #expect(accounts[1].identity == nil && accounts.title(of: accounts[1]) == "Claude" && accounts[1].origins == ["Claude Code（dddddddd）"])
+        #expect(accounts[1].identity == nil && accounts.title(of: accounts[1]) == "Claude" && accounts[1].origins == ["Claude Code (dddddddd)"])
     }
     @Test func codexLoginsMergeAcrossTools() {
         let files = [("A", 100), ("A", 900), ("B", 50)].enumerated().compactMap { index, file in
@@ -330,7 +330,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect(ToolQuota.resolve(fresh, at: now).isEmpty) // 不能當成預設帳號的額度
         let accounts = [Account(id: "1", provider: .claude, organizationID: "o1", origins: [], state: .needsLogin, isPrimary: true),
                         Account(id: "2", provider: .claude, organizationID: "o2", origins: [], state: .needsLogin)].filling(from: fresh)
-        #expect(accounts[0].meters.isEmpty && accounts[1].source == .cache("Claude 桌面版"))
+        #expect(accounts[0].meters.isEmpty && accounts[1].source == .cache("Claude Desktop"))
     }
     @Test func sharedAuthFileIgnoresUnknownGateways() {
         let logins = LoginFiles.openCode(object(#"{"my-gateway":{"type":"api","key":"k"},"ollama-cloud":{"key":"k"},"github-copilot":{"access":"","refresh":"r","expires":0},"kilo":{"access":"a","expires":5000}}"#), origin: "")
@@ -351,16 +351,16 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
     @Test func providerResponses() {
         func parse(_ provider: Provider, _ json: String) -> Report? { QuotaAPI.parse(provider, Data(json.utf8)) }
         let codex = parse(.codex, #"{"email":"a@example.com","plan_type":"plus","rate_limit":{"primary_window":{"used_percent":3,"limit_window_seconds":18000,"reset_at":100},"secondary_window":{"used_percent":14,"limit_window_seconds":604800,"reset_at":200}},"credits":{"has_credits":true,"balance":"5"}}"#)
-        #expect(names(codex) == ["5h=3", "每週=14"] && codex?.plan == "Plus" && codex?.credits == "點數 5")
+        #expect(names(codex) == ["5h=3", "每週=14"] && codex?.plan == "Plus" && codex?.credits == "5")
         let copilot = parse(.copilot, #"{"login":"octo","access_type_sku":"free_limited_copilot","quota_reset_date":"2027-01-01","quota_snapshots":{"chat":{"percent_remaining":75.0,"has_quota":true},"completions":{"percent_remaining":0,"unlimited":true},"premium_interactions":{"percent_remaining":0,"has_quota":false}}}"#)
         #expect(names(copilot) == ["Chat=25"] && copilot?.plan == "Free" && copilot?.meters[0].resetsAt == parseISO("2027-01-01T00:00:00Z"))
         #expect(names(parse(.cursor, #"{"membershipType":"pro","billingCycleEnd":"2027-01-01T00:00:00.000Z","individualUsage":{"plan":{"used":500,"limit":2000},"onDemand":{"enabled":false}}}"#)) == ["每月=25"])
         let ollama = parse(.ollama, #"{"included":{"balance_usd":75,"allowance_usd":100,"period":{"until":"2027-01-01T00:00:00Z"}},"purchased":{"balance_usd":2.5}}"#)
-        #expect(names(ollama) == ["每月=25"] && ollama?.credits == "點數 $2.50")
+        #expect(names(ollama) == ["每月=25"] && ollama?.credits == "$2.50")
         #expect(names(parse(.ollama, #"{"included":{"session":{"remaining_percent":75},"weekly":{"remaining_percent":40}}}"#)) == ["Session=25", "每週=60"])
         #expect(parse(.ollama, #"{"included":{"balance_usd":0,"allowance_usd":0}}"#)?.meters.isEmpty == true)
         #expect(names(parse(.opencodeGo, #"{"usage":{"rolling":{"usagePercent":10},"weekly":{"usagePercent":20}}}"#)) == ["5h=10", "每週=20"])
-        #expect(parse(.kilo, #"[{"result":{"data":{"json":{"totalBalance_mUsd":1500000}}}},{"result":{"data":{"json":{"subscription":null}}}}]"#)?.credits == "點數 $1.50")
+        #expect(parse(.kilo, #"[{"result":{"data":{"json":{"totalBalance_mUsd":1500000}}}},{"result":{"data":{"json":{"subscription":null}}}}]"#)?.credits == "$1.50")
         #expect(names(parse(.antigravity, #"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0.75},{"window":"5h","remaining_fraction":1}]}]}}}"#)) == ["Claude/GPT 每週=25", "Claude/GPT 5h=0"])
         #expect(names(parse(.windsurf, #"{"planName":"Free","endTimestamp":5000,"usage":{"messages":100,"usedMessages":10,"flowActions":0,"usedFlowActions":0}}"#)) == ["Messages=10"])
         for provider in Provider.allCases { #expect(parse(provider, "{}") == nil && parse(provider, "<html>") == nil && parse(provider, "[]") == nil) }

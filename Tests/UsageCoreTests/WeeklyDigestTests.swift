@@ -15,16 +15,16 @@ import Testing
             let digest = WeeklyDigest(rows: rows, roots: ["/app": "/app", "/app/web": "/app"], at: now)
             #expect(digest?.usage.total == 150 && digest?.previous.total == 100 && digest?.usage.cost == 16)
             #expect(digest?.topProject?.id == "/app") // 合併後 4 美元，「未知」不算
-            #expect(digest?.message(cost: "$16.00", project: "app") == "150 tokens · $16.00，比前一週多 50%\n用最多：app")
-            #expect(digest?.message(cost: "$16.00", project: nil).contains("用最多") == false)
+            #expect(digest?.message(cost: "$16.00", project: "app") == "150 tokens · $16.00 · 50% more than the week before\nTop project: app")
+            #expect(digest?.message(cost: "$16.00", project: nil).contains("Top project") == false)
         }
     }
     @Test func withoutSomethingToCompare() {
         #expect(WeeklyDigest(rows: [row("2026-06-15", nil, 1, 1)], at: time("2026-06-15")) == nil)
         let first = WeeklyDigest(rows: [row("2026-06-09", nil, 5, 1)], at: time("2026-06-15"))
         #expect(first?.change == nil && first?.topProject == nil && first?.message(cost: "$1.00", project: nil) == "5 tokens · $1.00")
-        #expect(WeeklyDigest(rows: [row("2026-06-02", nil, 1000, 1), row("2026-06-09", nil, 1001, 1)], at: time("2026-06-15"))?.changeText == "和前一週持平")
-        #expect(WeeklyDigest(rows: [row("2026-06-02", nil, 100, 1), row("2026-06-09", nil, 25, 1)], at: time("2026-06-15"))?.changeText == "比前一週少 75%")
+        #expect(WeeklyDigest(rows: [row("2026-06-02", nil, 1000, 1), row("2026-06-09", nil, 1001, 1)], at: time("2026-06-15"))?.changeText == "Same as the week before")
+        #expect(WeeklyDigest(rows: [row("2026-06-02", nil, 100, 1), row("2026-06-09", nil, 25, 1)], at: time("2026-06-15"))?.changeText == "75% less than the week before")
     }
     @Test func oncePerWeekFromMondayMorning() {
         #expect(!WeeklyDigest.isDue(at: time("2026-06-15", 8.9), lastSent: nil) && WeeklyDigest.isDue(at: time("2026-06-15", 9), lastSent: nil))

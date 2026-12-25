@@ -13,7 +13,7 @@ struct MenuPanel: View {
                 if meter != nil || block != nil {
                     ActiveSection(title: active.map(model.title) ?? "Claude Code", meter: meter, block: block, now: context.date)
                     if let active, let other = model.accounts.alternative(to: active, at: context.date) {
-                        Label("\(model.title(of: other.account)) 剩 \(Int(other.remaining.rounded()))%", systemImage: "arrow.turn.down.right")
+                        Label(loc("%1$@ has %2$@ left", model.title(of: other.account), "\(Int(other.remaining.rounded()))%"), systemImage: "arrow.turn.down.right")
                             .font(.callout).monospacedDigit().lineLimit(1).truncationMode(.middle)
                     }
                     Divider()
@@ -55,7 +55,7 @@ struct MenuPanel: View {
 
     private var footer: some View {
         HStack {
-            Button("開啟統計視窗") {
+            Button(loc("Open statistics")) {
                 model.closeFloatingPanel()
                 NotificationCenter.default.post(name: AppDelegate.reopened, object: nil)
             }
@@ -66,13 +66,13 @@ struct MenuPanel: View {
             } else if let error = model.error {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).help(error)
             }
-            Button("設定", systemImage: "gearshape") {
+            Button(loc("Settings"), systemImage: "gearshape") {
                 model.closeFloatingPanel()
                 NotificationCenter.default.post(name: AppDelegate.openSettings, object: nil)
             }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("設定")
-            Button("結束", systemImage: "power") { NSApp.terminate(nil) }
-                .labelStyle(.iconOnly).buttonStyle(.borderless).help("結束")
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help(loc("Settings"))
+            Button(loc("Quit"), systemImage: "power") { NSApp.terminate(nil) }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help(loc("Quit"))
         }
     }
 }
@@ -89,7 +89,7 @@ private struct ActiveSection: View {
             HStack {
                 Text("\(title) · 5h").lineLimit(1).truncationMode(.middle)
                 Spacer()
-                if let reset = meter == nil ? block?.endTime : meter?.resetsAt { Text("\(reset.countdown) 後重置").fixedSize() }
+                if let reset = meter == nil ? block?.endTime : meter?.resetsAt { Text(loc("Resets in %@", reset.countdown)).fixedSize() }
             }
             .font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline) {
@@ -98,15 +98,15 @@ private struct ActiveSection: View {
                 if let block { Text((meter == nil ? "" : block.costUSD.money + " · ") + "\(block.totalTokens.compact) tokens").foregroundStyle(.secondary) }
             }
             ProgressView(value: meter.map { min(1, $0.usedPercent / 100) } ?? block?.elapsedFraction(at: now) ?? 0).tint(Palette.tool("claude"))
-                .accessibilityLabel(meter == nil ? "區間已過時間" : "已用額度")
+                .accessibilityLabel(meter == nil ? loc("Window elapsed") : loc("Quota used"))
             let forecast = meter.flatMap { Forecast($0, at: now) }
             if block?.burnRate != nil || forecast != nil {
                 HStack {
-                    if let burn = block?.burnRate { Label("\(burn.costPerHour.money)/h", systemImage: "flame").help("燃燒速率") }
+                    if let burn = block?.burnRate { Label("\(burn.costPerHour.money)/h", systemImage: "flame").help(loc("Burn rate")) }
                     Spacer()
-                    if let runsOut = forecast?.runsOutAt { Label("\(runsOut.countdown) 後用完", systemImage: "hourglass").foregroundStyle(.orange) }
-                    else if let forecast { Label("推估 \(Int(forecast.projectedPercent.rounded()))%", systemImage: "chart.line.uptrend.xyaxis") }
-                    else if meter == nil, let projection = block?.projection { Label("推估 \(projection.totalCost.money)", systemImage: "chart.line.uptrend.xyaxis") }
+                    if let runsOut = forecast?.runsOutAt { Label(loc("Runs out in %@", runsOut.countdown), systemImage: "hourglass").foregroundStyle(.orange) }
+                    else if let forecast { Label(loc("Projected %@", "\(Int(forecast.projectedPercent.rounded()))%"), systemImage: "chart.line.uptrend.xyaxis") }
+                    else if meter == nil, let projection = block?.projection { Label(loc("Projected %@", projection.totalCost.money), systemImage: "chart.line.uptrend.xyaxis") }
                 }
                 .font(.callout).monospacedDigit()
             }
@@ -124,9 +124,9 @@ private struct TodaySection: View {
         let idle = ["claude", "codex"].filter { id in !used.contains { $0.id == id } }
         Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 7) {
             GridRow {
-                Text("今天").gridColumnAlignment(.leading)
+                Text(loc("Today")).gridColumnAlignment(.leading)
                 Text("tokens")
-                Text("估算費用")
+                Text(loc("Est. cost"))
             }
             .font(.caption).foregroundStyle(.secondary)
             ForEach(used) { line($0.label, $0.id, $0.total.compact, $0.costText) }
@@ -134,7 +134,7 @@ private struct TodaySection: View {
             if used.count > 1 {
                 let total = rows.total()
                 GridRow {
-                    Text("合計").frame(maxWidth: .infinity, alignment: .leading)
+                    Text(loc("Total")).frame(maxWidth: .infinity, alignment: .leading)
                     Text(total.total.compact)
                     Text(total.costText)
                 }
@@ -142,7 +142,7 @@ private struct TodaySection: View {
             }
             Divider().padding(.vertical, 4)
             GridRow {
-                Text("全部時間").frame(maxWidth: .infinity, alignment: .leading)
+                Text(loc("All time")).frame(maxWidth: .infinity, alignment: .leading)
                 Text(lifetime.total.compact)
                 Text(lifetime.costText)
             }
@@ -173,20 +173,20 @@ private struct QuotaSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("\(toolName(quota.tool)) 額度")
+                Text(loc("%@ quota", toolName(quota.tool)))
                 Spacer()
-                Text("\(quota.source.label) · \(shortDuration(now.timeIntervalSince(quota.updatedAt))) 前")
+                Text("\(quota.source.label) · " + loc("%@ ago", shortDuration(now.timeIntervalSince(quota.updatedAt))))
             }
             .font(.caption).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 ForEach(quota.windows.filter { $0.name != hidden }) { window in
                     GridRow {
-                        Text(window.name).frame(width: 104, alignment: .leading)
+                        Text(window.label).lineLimit(1).frame(width: 124, alignment: .leading)
                         PaceBar(meter: window, tint: Palette.tool(quota.tool), now: now)
                         Text("\(Int(window.usedPercent.rounded()))%").frame(width: 40, alignment: .trailing)
                         Label(window.resetsAt.map { shortDuration($0.timeIntervalSince(now)) } ?? "—", systemImage: "arrow.counterclockwise")
                             .labelStyle(.titleAndIcon).font(.caption).foregroundStyle(.secondary)
-                            .frame(width: 66, alignment: .trailing).help("重置")
+                            .frame(width: 66, alignment: .trailing).help(loc("Reset"))
                     }
                 }
             }

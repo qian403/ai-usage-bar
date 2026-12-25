@@ -22,10 +22,13 @@ public struct Status: Codable, Equatable, Sendable {
         public var blockEndsAt: Date?
     }
     public var accounts: [Item]
+    /// app 選的語言，`aiusage` 與小工具照著用；nil 是跟隨系統。
+    public var language: String?
 
     public static let file = URL.applicationSupportDirectory.appending(path: "AIUsageBar/status.json")
 
-    public init(accounts: [Account], titles: [String: String], active: String?, block: Block?) {
+    public init(accounts: [Account], titles: [String: String], active: String?, block: Block?, language: String? = nil) {
+        self.language = language
         self.accounts = accounts.filter { !$0.meters.isEmpty || $0.id == active }.map { account in
             let isActive = account.id == active
             return Item(id: Self.id(account.id), name: titles[account.id] ?? account.provider.name, provider: account.provider.rawValue, isActive: isActive,
@@ -48,18 +51,18 @@ public struct Status: Codable, Equatable, Sendable {
         return (try? Data(contentsOf: file)).flatMap { try? decoder.decode(Status.self, from: $0) }
     }
 
-    /// 一行精簡文字，例如「you@ 5h 42%・週 51%」。預設只輸出正在使用的帳號。
+    /// 一行精簡文字，例如「you@ 5h 42% · wk 51%」。預設只輸出正在使用的帳號。
     public func line(all: Bool = false, at now: Date) -> String {
         let shown = all ? accounts : accounts.filter(\.isActive)
         return shown.compactMap { item -> String? in
             // 讀數超過一天就不輸出，免得狀態列顯示過時的數字。
             let isFresh = item.updatedAt.map { now.timeIntervalSince($0) < 86_400 } ?? false
             var parts = isFresh ? item.windows.filter { $0.resetsAt.map { $0 > now } ?? true && ["5h", "每週"].contains($0.name) }
-                .map { "\($0.name == "每週" ? "週" : $0.name) \(Int($0.usedPercent.rounded()))%" } : []
+                .map { "\($0.name == "每週" ? loc("wk") : $0.name) \(Int($0.usedPercent.rounded()))%" } : []
             if parts.isEmpty, let cost = item.blockCostUSD, let end = item.blockEndsAt, end > now { parts = ["5h $" + String(format: "%.2f", cost)] }
             guard !parts.isEmpty else { return nil }
             let age = item.updatedAt.map { now.timeIntervalSince($0) } ?? 0
-            return Self.short(item.name) + " " + parts.joined(separator: "・") + (isFresh && age > 3600 ? "（\(shortDuration(age)) 前）" : "")
+            return Self.short(item.name) + " " + parts.joined(separator: " · ") + (isFresh && age > 3600 ? loc(" (%@ ago)", shortDuration(age)) : "")
         }.joined(separator: " | ")
     }
     /// 除了呼叫的 Claude Code 或 Codex 工作階段所用的帳號以外，全部列出。

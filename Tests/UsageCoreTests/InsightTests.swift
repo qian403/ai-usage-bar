@@ -121,12 +121,12 @@ private func block(_ account: String?, _ start: String, cost: Double) -> Block {
         Status(accounts: [account("1", .claude, meters, age: age), account("2", .codex, [("每週", 14, 90_000)])], titles: ["1": title, "2": "工作"], active: "1", block: block)
     }
     @Test func line() {
-        #expect(status().line(at: now) == "someone@ 5h 42%・週 51%")
-        #expect(status().line(all: true, at: now) == "someone@ 5h 42%・週 51% | 工作 週 14%")
-        #expect(status(7200).line(at: now) == "someone@ 5h 42%・週 51%（2h 0m 前）")
-        #expect(status().line(at: now + 7200) == "someone@ 週 51%（2h 1m 前）") // 5h 已重置
+        #expect(status().line(at: now) == "someone@ 5h 42% · wk 51%")
+        #expect(status().line(all: true, at: now) == "someone@ 5h 42% · wk 51% | 工作 wk 14%")
+        #expect(status(7200).line(at: now) == "someone@ 5h 42% · wk 51% (2h 0m ago)")
+        #expect(status().line(at: now + 7200) == "someone@ wk 51% (2h 1m ago)") // 5h 已重置
         #expect(status(90_000).line(at: now) == "")
-        #expect(status(title: "Claude 1").line(at: now) == "Claude 1 5h 42%・週 51%")
+        #expect(status(title: "Claude 1").line(at: now) == "Claude 1 5h 42% · wk 51%")
     }
     @Test func fallsBackToTheLocalEstimate() {
         let current = block("1", "2026-06-15T11:00:00Z", cost: 3.456)
@@ -224,7 +224,7 @@ private func block(_ account: String?, _ start: String, cost: Double) -> Block {
         try FileManager.default.removeItem(atPath: home + "/Library")
         try FileManager.default.removeItem(atPath: home + "/.config")
         let profiles = ClaudeProfile.all(home: home)
-        #expect(Set(profiles.values.map(\.origin)) == ["Claude Code", "Claude Code（~/.claude）", "Claude Code（~/.claude-work）"])
+        #expect(Set(profiles.values.map(\.origin)) == ["Claude Code", "Claude Code (~/.claude)", "Claude Code (~/.claude-work)"])
         #expect(profiles[ClaudeProfile.suffix(home + "/.claude-work")]?.key == "claude|w@example.com|o5")
         #expect(others(["CLAUDE_CONFIG_DIR": home + "/.claude-work"]) == "A1 | B | A3 | Codex")
     }

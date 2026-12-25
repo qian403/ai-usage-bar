@@ -27,7 +27,7 @@ final class WeeklyDigestNotifier {
         Task {
             guard let digest = await Task.detached(operation: { await WeeklyDigest.load(rows, at: now) }).value else { return }
             let content = UNMutableNotificationContent()
-            content.title = "上週用量"
+            content.title = loc("Usage last week")
             content.body = digest.message(cost: digest.usage.costText, project: isPrivate ? nil : digest.topProject.map { ($0.id as NSString).lastPathComponent })
             do { try await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "weekly-digest", content: content, trigger: nil)) }
             catch { lastSent = before }
@@ -47,7 +47,7 @@ struct WeeklyDigestCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("上週").font(.headline)
+            Text(loc("Last week")).font(.headline)
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(digest.map { "\($0.usage.total.compact) tokens" } ?? "—").font(.system(size: 28, weight: .semibold))
                 if let digest { Text(digest.usage.costText).font(.title3).foregroundStyle(.secondary) }

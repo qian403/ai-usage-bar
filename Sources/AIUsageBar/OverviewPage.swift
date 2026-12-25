@@ -114,7 +114,7 @@ struct OverviewPage: View {
                 }
                 if isEditing {
                     ForEach($layout.sections) { $section in addButton($section).layoutValue(key: BoardLayout.Item.self, value: .add(section.id)) }
-                    Button("新增區塊", systemImage: "plus") { layout.sections.append(OverviewSection("新區塊")) }
+                    Button(loc("Add section"), systemImage: "plus") { layout.sections.append(OverviewSection(locKey("New section"))) }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .layoutValue(key: BoardLayout.Item.self, value: .footer)
                 }
@@ -140,16 +140,16 @@ struct OverviewPage: View {
         .task { await model.refreshAccounts(.panel) }
         .toolbar {
             if isEditing {
-                ToolbarItem { Button("回復預設") { isResetting = true } }
+                ToolbarItem { Button(loc("Restore defaults")) { isResetting = true } }
             }
             ToolbarItem {
-                Button(isEditing ? "完成" : "編輯", systemImage: isEditing ? "checkmark" : "slider.horizontal.3") { isEditing.toggle() }
-                    .help(isEditing ? "完成" : "編輯總覽")
+                Button(isEditing ? loc("Done") : loc("Edit"), systemImage: isEditing ? "checkmark" : "slider.horizontal.3") { isEditing.toggle() }
+                    .help(isEditing ? loc("Done") : loc("Edit overview"))
             }
         }
-        .confirmationDialog("回復預設版面？", isPresented: $isResetting) {
-            Button("回復預設", role: .destructive) { layout = .standard }
-            Button("取消", role: .cancel) {}
+        .confirmationDialog(loc("Restore the default layout?"), isPresented: $isResetting) {
+            Button(loc("Restore defaults"), role: .destructive) { layout = .standard }
+            Button(loc("Cancel"), role: .cancel) {}
         }
     }
 
@@ -224,26 +224,26 @@ struct OverviewPage: View {
         let id = section.wrappedValue.id
         if isEditing {
             HStack(spacing: 8) {
-                TextField("名稱", text: section.title).textFieldStyle(.roundedBorder).font(.title3).frame(maxWidth: 240)
+                TextField(loc("Name"), text: section.name).textFieldStyle(.roundedBorder).font(.title3).frame(maxWidth: 240)
                 Spacer()
                 Group {
-                    Button("上移", systemImage: "arrow.up") { layout.moveSection(id, by: -1) }.disabled(layout.sections.first?.id == id)
-                    Button("下移", systemImage: "arrow.down") { layout.moveSection(id, by: 1) }.disabled(layout.sections.last?.id == id)
-                    Button("移除區塊", systemImage: "trash") { layout.sections.removeAll { $0.id == id } }
+                    Button(loc("Move up"), systemImage: "arrow.up") { layout.moveSection(id, by: -1) }.disabled(layout.sections.first?.id == id)
+                    Button(loc("Move down"), systemImage: "arrow.down") { layout.moveSection(id, by: 1) }.disabled(layout.sections.last?.id == id)
+                    Button(loc("Remove section"), systemImage: "trash") { layout.sections.removeAll { $0.id == id } }
                 }
                 .labelStyle(.iconOnly).buttonStyle(.borderless)
             }
         } else {
             Button { section.wrappedValue.isCollapsed.toggle() } label: {
                 HStack(spacing: 6) {
-                    Text(section.wrappedValue.title).font(.title3.weight(.semibold)).lineLimit(1)
+                    Text(section.wrappedValue.name).font(.title3.weight(.semibold)).lineLimit(1)
                     Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                         .rotationEffect(.degrees(section.wrappedValue.isCollapsed ? -90 : 0))
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .accessibilityValue(section.wrappedValue.isCollapsed ? "已收合" : "已展開")
+            .accessibilityValue(section.wrappedValue.isCollapsed ? loc("Collapsed") : loc("Expanded"))
         }
     }
 
@@ -262,10 +262,10 @@ struct OverviewPage: View {
             .overlay { if isEditing { RoundedRectangle(cornerRadius: 10).stroke(.quaternary) } }
             .overlay(alignment: .topLeading) {
                 if isEditing {
-                    Button("移除", systemImage: "minus.circle.fill") { layout.remove(card: value.id) }
+                    Button(loc("Remove"), systemImage: "minus.circle.fill") { layout.remove(card: value.id) }
                         .labelStyle(.iconOnly).buttonStyle(.plain).font(.title2)
                         .symbolRenderingMode(.palette).foregroundStyle(.white, .gray)
-                        .offset(x: -7, y: -7).help("移除").opacity(isHeld ? 0 : 1)
+                        .offset(x: -7, y: -7).help(loc("Remove")).opacity(isHeld ? 0 : 1)
                 }
             }
             .overlay(alignment: .topTrailing) { if isEditing { settings(card).offset(x: 7, y: -7).opacity(isHeld ? 0 : 1) } }
@@ -278,30 +278,30 @@ struct OverviewPage: View {
     private func settings(_ card: Binding<OverviewCard>) -> some View {
         let kind = card.wrappedValue.kind
         return Menu {
-            Picker("大小", selection: card.size) {
-                ForEach(kind.sizes, id: \.self) { Text(["small": "小", "wide": "寬", "large": "大"][$0.rawValue]!) }
+            Picker(loc("Size"), selection: card.size) {
+                ForEach(kind.sizes, id: \.self) { Text(["small": loc("Small"), "wide": loc("Wide"), "large": loc("Large")][$0.rawValue]!) }
             }
             .pickerStyle(.inline)
-            Button("往前移", systemImage: "arrow.left") { layout.move(card: card.wrappedValue.id, by: -1) }
-            Button("往後移", systemImage: "arrow.right") { layout.move(card: card.wrappedValue.id, by: 1) }
+            Button(loc("Move earlier"), systemImage: "arrow.left") { layout.move(card: card.wrappedValue.id, by: -1) }
+            Button(loc("Move later"), systemImage: "arrow.right") { layout.move(card: card.wrappedValue.id, by: 1) }
             Divider()
             if kind.options.contains(.span) {
-                Picker("範圍", selection: card.span) { ForEach(DateSpan.allCases, id: \.self) { Text($0.label) } }
+                Picker(loc("Range"), selection: card.span) { ForEach(DateSpan.allCases, id: \.self) { Text($0.label) } }
             }
             if kind.options.contains(.metric) {
-                Picker("指標", selection: card.metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
+                Picker(loc("Metric"), selection: card.metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
             }
             if kind.options.contains(.tool) {
-                Picker("工具", selection: card.tool) {
-                    Text("全部工具").tag(String?.none)
+                Picker(loc("Tool"), selection: card.tool) {
+                    Text(loc("All tools")).tag(String?.none)
                     Divider()
                     ForEach(model.snapshot.rows.byTool()) { Text($0.label).tag(Optional($0.id)) }
                 }
             }
             if kind.options.contains(.account), kind == .quota || card.wrappedValue.tool == nil || card.wrappedValue.tool == "claude" {
-                Picker("帳號", selection: card.account) {
-                    Text("全部帳號").tag(String?.none)
-                    Text("使用中").tag(Optional(OverviewCard.activeAccount))
+                Picker(loc("Account"), selection: card.account) {
+                    Text(loc("All accounts")).tag(String?.none)
+                    Text(loc("In use")).tag(Optional(OverviewCard.activeAccount))
                     Divider()
                     if kind == .quota { ForEach(model.accounts.filter { !$0.isUnused && !$0.meters.isEmpty }) { Text(model.title(of: $0)).tag(Optional($0.id)) } }
                     else { ForEach(model.usageAccounts, id: \.self) { Text(model.accountTitle($0)).tag(Optional($0)) } }
@@ -311,7 +311,7 @@ struct OverviewPage: View {
             Image(systemName: "ellipsis.circle.fill").font(.title2).symbolRenderingMode(.palette).foregroundStyle(.white, .gray)
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .help("設定").accessibilityLabel("\(kind.title)設定")
+        .help(loc("Settings")).accessibilityLabel(loc("%@ settings", kind.title))
     }
 
     private func addButton(_ section: Binding<OverviewSection>) -> some View {
@@ -324,6 +324,6 @@ struct OverviewPage: View {
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         .overlay { RoundedRectangle(cornerRadius: 10).stroke(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [5])) }
-        .help("新增卡片").accessibilityLabel("新增卡片")
+        .help(loc("Add card")).accessibilityLabel(loc("Add card"))
     }
 }

@@ -139,8 +139,8 @@ struct ClaudeProfile: Equatable, Sendable {
             ((try? FileManager.default.contentsOfDirectory(atPath: expand(parent))) ?? []).map { "\(expand(parent))/\($0)\(suffix)" }
         }
         var result = ["": load(folder: nil, origin: "Claude Code", home: home)]
-        let folders = ["~/.claude", "~/.config/claude"].map { (expand($0), "Claude Code（\($0)）") }
-            + customFolders(home: home).map { ($0, "Claude Code（~\($0.dropFirst(home.count))）") }
+        let folders = ["~/.claude", "~/.config/claude"].map { (expand($0), "Claude Code (\($0))") }
+            + customFolders(home: home).map { ($0, "Claude Code (~\($0.dropFirst(home.count)))") }
             + children("~/Library/Application Support/orca/claude-profiles", "/home").map { ($0, "Orca") }
             + children("~/.config/magpie/claude-accounts").map { ($0, "magpie") }
         for (folder, origin) in folders where FileManager.default.fileExists(atPath: folder) { result[suffix(folder)] = load(folder: folder, origin: origin) }
@@ -183,7 +183,7 @@ struct KeychainLogin: Sendable, Hashable {
             if item.service == prefix || item.service.hasPrefix(prefix + "-") {
                 let suffix = String(item.service.dropFirst(prefix.count + 1)), profile = profiles[suffix]
                 return KeychainLogin(provider: .claude, service: item.service, account: item.account,
-                                     origin: profile?.origin ?? "Claude Code（\(suffix)）", identity: profile?.email,
+                                     origin: profile?.origin ?? "Claude Code (\(suffix))", identity: profile?.email,
                                      organization: profile?.organization, organizationID: profile?.organizationID, plan: profile?.plan, seat: profile?.seat,
                                      modified: item.modified, isOrphan: profile == nil)
             }

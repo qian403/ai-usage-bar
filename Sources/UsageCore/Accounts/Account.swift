@@ -135,7 +135,7 @@ public extension [Account] {
             return "\(account.provider.name) \(index + 1)"
         }
         let isShared = peers.filter { $0.identity?.lowercased() == identity.lowercased() }.count > 1
-        return isShared ? "\(identity) · \(account.organization ?? "個人")" : identity
+        return isShared ? "\(identity) · \(account.organization ?? loc("Personal"))" : identity
     }
 }
 

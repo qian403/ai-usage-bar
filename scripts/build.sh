@@ -36,10 +36,12 @@ cp "$vendor/package/bin/ccusage" .build/release/aiusage "$app/Contents/Helpers/"
 cp "$vendor/package/LICENSE" "$app/Contents/Resources/ccusage-LICENSE.txt"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp Resources/Info.plist "$app/Contents/"
+xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$app/Contents/Resources"
 widget="$app/Contents/PlugIns/AIUsageWidget.appex"
-mkdir -p "$widget/Contents/MacOS"
+mkdir -p "$widget/Contents/MacOS" "$widget/Contents/Resources"
 cp .build/release/AIUsageWidget "$widget/Contents/MacOS/"
 cp Resources/Widget-Info.plist "$widget/Contents/Info.plist"
+cp -R "$app/Contents/Resources/"*.lproj "$widget/Contents/Resources/"
 # 發布時由 tag 決定版本。小工具的版本要和 app 相同。
 if [ -n "${VERSION:-}" ]; then
   for plist in "$app/Contents/Info.plist" "$widget/Contents/Info.plist"; do

@@ -66,7 +66,7 @@ import Testing
     }
     @Test func namesAffectedParts() {
         let data = page([("Codex API", "major_outage"), ("CLI", "degraded_performance"), ("Login", "major_outage"), ("Login", "major_outage"), ("Ads API", "major_outage")])
-        #expect(event(.openAI, data) == ServiceEvent(service: .openAI, level: .outage, title: "Codex API、Login"))
+        #expect(event(.openAI, data) == ServiceEvent(service: .openAI, level: .outage, title: "Codex API, Login"))
         #expect(event(.kilo, page([("Kilo AI Gateway", "under_maintenance")]))?.level == .maintenance)
     }
     /// 狀態頁把項目全部改名時，寧可多報也不要漏掉。

@@ -123,7 +123,7 @@ enum ServiceStatusAPI {
         return .event(ServiceEvent(service: .openCode, level: level, title: names(affected.map(\.name))))
     }
     private static func names(_ names: [String]) -> String {
-        names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: "、")
+        names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: ", ")
     }
 }
 

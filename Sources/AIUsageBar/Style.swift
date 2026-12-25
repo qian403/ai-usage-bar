@@ -9,15 +9,30 @@ extension Calendar {
         return calendar
     }
 }
-/// 臺灣正體中文，24 小時制。
-extension Locale { static let taiwan = Locale(identifier: "zh_Hant_TW@hours=h23") }
+extension View {
+    /// 套用語言。換語言時整個重建，所有文字才會一起更新。
+    func localized(_ language: String?) -> some View { environment(\.locale, Localization.locale).id(language) }
+}
+extension Int {
+    /// 1,234
+    var grouped: String { formatted(.number.locale(Localization.locale)) }
+}
+extension Calendar {
+    /// 從週一開始的星期名稱。
+    func weekdays(_ symbols: KeyPath<Calendar, [String]>) -> [String] {
+        var calendar = self
+        calendar.locale = Localization.locale
+        let names = calendar[keyPath: symbols]
+        return Array(names[1...] + names[..<1])
+    }
+}
 
 extension Double {
     var money: String {
-        formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(self >= 1000 ? 0 : 2)).locale(Locale(identifier: "en_US")))
+        formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(self >= 1000 ? 0 : 2)).locale(Localization.locale))
     }
     /// 座標軸刻度：整數不帶小數。
-    var axisMoney: String { self == rounded() ? "$" + Int(self).formatted(.number.locale(Locale(identifier: "en_US"))) : money }
+    var axisMoney: String { self == rounded() ? formatted(.currency(code: "USD").presentation(.narrow).precision(.fractionLength(0)).locale(Localization.locale)) : money }
 }
 extension Summary {
     /// 路徑的尾端才辨識得出專案，模型名稱則是頭尾都重要。

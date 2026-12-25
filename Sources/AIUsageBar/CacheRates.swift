@@ -58,10 +58,10 @@ struct CacheRateView: View {
                 Text(rates.overall.cacheText).font(.system(size: 36, weight: .semibold)).monospacedDigit()
                 ToolRates(tools: rates.tools)
                 Table(projects(rates).sorted(using: order), sortOrder: $order) {
-                    TableColumn("專案", value: \.label) { Text($0.label).lineLimit(1).truncationMode($0.truncation).help($0.label) }.width(min: 180, ideal: 260)
+                    TableColumn(loc("Project"), value: \.label) { Text($0.label).lineLimit(1).truncationMode($0.truncation).help($0.label) }.width(min: 180, ideal: 260)
                     TableColumn("Cache read", value: \.tokens.cacheRead) { Text($0.tokens.cacheRead.compact).monospacedDigit() }.width(min: 90, ideal: 100).alignment(.numeric)
-                    TableColumn("輸入合計", value: \.inputTotal) { Text($0.inputTotal.compact).monospacedDigit() }.width(min: 90, ideal: 100).alignment(.numeric)
-                    TableColumn("命中率", value: \.cacheOrder) { Text($0.cacheText).monospacedDigit() }.width(min: 80, ideal: 90).alignment(.numeric)
+                    TableColumn(loc("Total input"), value: \.inputTotal) { Text($0.inputTotal.compact).monospacedDigit() }.width(min: 90, ideal: 100).alignment(.numeric)
+                    TableColumn(loc("Hit rate"), value: \.cacheOrder) { Text($0.cacheText).monospacedDigit() }.width(min: 80, ideal: 90).alignment(.numeric)
                 }
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
         }
@@ -70,7 +70,7 @@ struct CacheRateView: View {
 
     private func projects(_ rates: CacheRates) -> [Summary] {
         guard model.isPrivate else { return rates.projects }
-        return rates.projects.enumerated().map { index, item in var item = item; item.label = "專案 \(index + 1)"; return item }
+        return rates.projects.enumerated().map { index, item in var item = item; item.label = loc("Project %@", "\(index + 1)"); return item }
     }
 }
 
@@ -85,7 +85,7 @@ struct CacheRateCard: View {
         let bounds = span.bounds(at: .now)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("快取命中率").font(.headline)
+                Text(loc("Cache hit rate")).font(.headline)
                 Spacer()
                 Text([span.label, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")).foregroundStyle(.secondary)
             }

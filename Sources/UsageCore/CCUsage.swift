@@ -152,7 +152,7 @@ struct CCUsage: Sendable {
         decoder.dateDecodingStrategy = .custom {
             let container = try $0.singleValueContainer()
             guard let date = parseISO(try container.decode(String.self)) else {
-                throw DecodingError.dataCorruptedError(in: container, debugDescription: "日期格式")
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "date format")
             }
             return date
         }

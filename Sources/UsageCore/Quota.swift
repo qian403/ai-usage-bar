@@ -10,7 +10,7 @@ public enum QuotaSource: Hashable, Sendable {
     case cache(String)
 
     public var label: String {
-        switch self { case .live: "即時"; case .snapshot(let name): "\(name) 快照"; case .cache(let name): name.hasSuffix("版") ? "\(name)快取" : "\(name) 快取" }
+        switch self { case .live: loc("Live"); case .snapshot(let name): loc("%@ snapshot", name); case .cache(let name): loc("%@ cache", loc(name)) }
     }
     /// 超過這個時間就改用下一層。
     var freshFor: TimeInterval { self == .live ? 3600 : 86_400 }
@@ -98,7 +98,7 @@ enum ClaudeDesktopQuota {
                 guard let percent = used[key] as? Double, (0...100).contains(percent) else { return nil }
                 return Meter(name, used: percent, resetsAt: nil, validUntil: date + length)
             }
-            return windows.isEmpty ? nil : ToolQuota(tool: "claude", source: .cache("Claude 桌面版"), updatedAt: date, windows: windows, organizationID: organization)
+            return windows.isEmpty ? nil : ToolQuota(tool: "claude", source: .cache(locKey("Claude Desktop")), updatedAt: date, windows: windows, organizationID: organization)
         }
         return Dictionary(grouping: readings) { $0.organizationID }.values.compactMap { $0.max { $0.updatedAt < $1.updatedAt } }
     }

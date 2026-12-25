@@ -51,7 +51,7 @@ public let adapters: [any ToolAdapter] = [
     Simple(id: "chatgpt", name: "ChatGPT", homes: ["/Applications/ChatGPT.app"]),
 ]
 
-public func toolName(_ id: String) -> String { adapters.first { $0.id == id }?.name ?? id.capitalized }
+public func toolName(_ id: String) -> String { adapters.first { $0.id == id }.map { loc($0.name) } ?? id.capitalized }
 
 struct Simple: ToolAdapter {
     let id, name: String
@@ -63,12 +63,12 @@ struct Counted: ToolAdapter {
     let id, name: String
     let homes: [String]
     let database, sql: String
-    func inventory() -> String? { sqliteRows(expand(database), sql).first?.first.map { "\($0) 個對話" } }
+    func inventory() -> String? { sqliteRows(expand(database), sql).first?.first.map { loc("%@ conversations", $0) } }
 }
 
 struct Windsurf: ToolAdapter {
     let id = "windsurf", name = "Windsurf", homes = ["~/.codeium/windsurf"]
-    func inventory() -> String? { "\(files(in: "~/.codeium/windsurf/cascade", extension: "pb").count) 個對話" }
+    func inventory() -> String? { loc("%@ conversations", "\(files(in: "~/.codeium/windsurf/cascade", extension: "pb").count)") }
 }
 
 struct ClaudeCode: ToolAdapter {
@@ -89,7 +89,7 @@ struct ClaudeCode: ToolAdapter {
 
 /// Claude 桌面版的本機工作階段紀錄（`audit.jsonl`）。一般聊天的用量只在伺服器上。
 struct ClaudeDesktop: ToolAdapter {
-    let id = "claude-app", name = "Claude 桌面版", homes = ["/Applications/Claude.app"]
+    let id = "claude-app", name = locKey("Claude Desktop"), homes = ["/Applications/Claude.app"]
     let watched = ["~/Library/Application Support/Claude/local-agent-mode-sessions",
                    "~/Library/Application Support/Claude-3p/local-agent-mode-sessions"]
     func records(modifiedSince: Date) -> [UsageRow] {

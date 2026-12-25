@@ -41,7 +41,7 @@ public extension Sequence where Element == UsageRow {
     func filtered(tool: String?, from: String, through: String) -> [UsageRow] {
         filter { (tool == nil || $0.tool == tool) && $0.day >= from && $0.day <= through }
     }
-    func total() -> Summary { reduce(into: Summary(id: "total", label: "合計")) { $0.add($1) } }
+    func total() -> Summary { reduce(into: Summary(id: "total", label: loc("Total"))) { $0.add($1) } }
 
     func grouped(_ make: (UsageRow) -> Summary) -> [Summary] {
         var groups: [String: Summary] = [:]
@@ -58,13 +58,13 @@ public extension Sequence where Element == UsageRow {
         grouped { Summary(id: $0.tool, label: toolName($0.tool), tool: $0.tool) }.sorted { ($0.cost, $0.total) > ($1.cost, $1.total) }
     }
     func byModel() -> [Summary] {
-        grouped { let name = Pricing.bareName($0.model); return Summary(id: name, label: name) }
+        grouped { let name = Pricing.bareName($0.model); return Summary(id: name, label: name == "未標示" ? loc("Unlabeled") : name) }
             .sorted { ($0.cost, $0.total) > ($1.cost, $1.total) }
     }
     func byProject() -> [Summary] {
         grouped {
             let path = $0.project ?? ""
-            return Summary(id: path, label: path.isEmpty ? "未知" : (path as NSString).abbreviatingWithTildeInPath)
+            return Summary(id: path, label: path.isEmpty ? loc("Unknown") : (path as NSString).abbreviatingWithTildeInPath)
         }.sorted { ($0.cost, $0.total) > ($1.cost, $1.total) }
     }
     func bySession() -> [Summary] {

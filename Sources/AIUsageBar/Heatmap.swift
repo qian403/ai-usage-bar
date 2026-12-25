@@ -2,7 +2,7 @@ import SwiftUI
 import UsageCore
 
 extension Metric {
-    var label: String { self == .cost ? "估算費用" : "Tokens" }
+    var label: String { self == .cost ? loc("Est. cost") : "Tokens" }
     func text(_ value: Double) -> String { self == .cost ? value.money : Int(value).compact }
 }
 extension DayUse {
@@ -23,16 +23,17 @@ private struct HeatmapHeader: View {
 
 /// 星期乘小時的用量。
 struct HourHeatmap: View {
-    var title = "時段"
+    var title = loc("Hour of week")
     let detail: String
     let grid: [[Int]]
-    private static let days = ["一", "二", "三", "四", "五", "六", "日"]
+    private static var days: [String] { Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols) }
+    private static func moment(_ day: Int, _ hour: Int) -> String { "\(Calendar.mondayFirst.weekdays(\.shortStandaloneWeekdaySymbols)[day]) \(hour):00" }
     @State private var hovered: (day: Int, hour: Int)?
 
     var body: some View {
         let scale = HeatScale(grid.joined().map(Double.init))
         VStack(alignment: .leading, spacing: 10) {
-            HeatmapHeader(title: title, reading: hovered.map { "週\(Self.days[$0.day]) \($0.hour):00　\(grid[$0.day][$0.hour].compact) tokens" } ?? detail)
+            HeatmapHeader(title: title, reading: hovered.map { "\(Self.moment($0.day, $0.hour)) · \(grid[$0.day][$0.hour].compact) tokens" } ?? detail)
             Grid(horizontalSpacing: 3, verticalSpacing: 3) {
                 ForEach(0..<7, id: \.self) { day in
                     GridRow {
@@ -44,7 +45,7 @@ struct HourHeatmap: View {
                                 .overlay { if hovered?.day == day && hovered?.hour == hour { RoundedRectangle(cornerRadius: 3).stroke(.primary) } }
                                 .frame(maxWidth: .infinity).frame(height: 18)
                                 .onHover { hovered = $0 ? (day, hour) : (hovered?.day == day && hovered?.hour == hour ? nil : hovered) }
-                                .accessibilityLabel("週\(Self.days[day]) \(hour) 時")
+                                .accessibilityLabel(Self.moment(day, hour))
                                 .accessibilityValue("\(value.compact) tokens")
                         }
                     }
@@ -62,7 +63,7 @@ struct HourHeatmap: View {
 
 /// 最近一年，一天一格，一欄是一週。寬度不夠時少顯示幾週，格子不會縮到看不清楚。
 struct DailyHeatmap: View {
-    var title = "每日"
+    var title = loc("Daily")
     let days: [String: DayUse]
     let metric: Metric
     @State private var width = 0.0
@@ -76,9 +77,9 @@ struct DailyHeatmap: View {
         let shown = weeks.joined().compactMap { days[$0] }, scale = HeatScale(shown.map { $0.value(metric) })
         let total = shown.reduce(DayUse()) { DayUse(tokens: $0.tokens + $1.tokens, cost: $0.cost + $1.cost) }
         VStack(alignment: .leading, spacing: 10) {
-            HeatmapHeader(title: title, reading: hovered.map { "\($0)　\((days[$0] ?? DayUse()).text)" } ?? total.text)
+            HeatmapHeader(title: title, reading: hovered.map { "\($0) · \((days[$0] ?? DayUse()).text)" } ?? total.text)
             Canvas { context, _ in
-                for (row, name) in [(0, "一"), (2, "三"), (4, "五")] {
+                for (row, name) in Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols).enumerated() where [0, 2, 4].contains(row) {
                     context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.labels + pitch * (Double(row) + 0.5)))
                 }
                 var lastLabel = -100.0
@@ -87,7 +88,7 @@ struct DailyHeatmap: View {
                     if let first = week.first(where: { $0.hasSuffix("-01") }) ?? (column == 0 ? week.first : nil), x - lastLabel > 34, x < width - 24 {
                         // 第一欄若緊接著下個月，讓給下個月標。
                         if column > 0 || !weeks.dropFirst().prefix(2).joined().contains(where: { $0.hasSuffix("-01") }) {
-                            context.draw(Text("\(Int(first.dropFirst(5).prefix(2))!)月").font(.caption).foregroundStyle(.secondary), at: CGPoint(x: x, y: 5), anchor: .leading)
+                            context.draw(Text(Day.date(first).formatted(.dateTime.month(.abbreviated).locale(Localization.locale))).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: x, y: 5), anchor: .leading)
                             lastLabel = x
                         }
                     }
@@ -124,8 +125,8 @@ struct HeatmapAccountPicker: View {
     var body: some View {
         let ids = model.usageAccounts
         if ids.count > 1, tool == nil || tool == "claude" {
-            Picker("帳號", selection: $account) {
-                Text("全部帳號").tag(String?.none)
+            Picker(loc("Account"), selection: $account) {
+                Text(loc("All accounts")).tag(String?.none)
                 Divider()
                 ForEach(ids, id: \.self) { Text(model.accountTitle($0)).tag(Optional($0)) }
             }
@@ -146,7 +147,7 @@ struct HeatmapPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack {
-                    Picker("指標", selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
+                    Picker(loc("Metric"), selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
                         .pickerStyle(.segmented).fixedSize()
                     Spacer()
                     HeatmapAccountPicker(tool: tool, account: $account).fixedSize()

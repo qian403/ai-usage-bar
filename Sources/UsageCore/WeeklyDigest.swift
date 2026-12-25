@@ -27,12 +27,12 @@ public struct WeeklyDigest: Sendable {
     public var changeText: String? {
         change.map { change in
             let percent = Int((abs(change) * 100).rounded())
-            return percent == 0 ? "和前一週持平" : "比前一週\(change > 0 ? "多" : "少") \(percent)%"
+            return percent == 0 ? loc("Same as the week before") : change > 0 ? loc("%@ more than the week before", "\(percent)%") : loc("%@ less than the week before", "\(percent)%")
         }
     }
     /// 通知內文。`project` 是 nil 時不提專案。
     public func message(cost: String, project: String?) -> String {
-        [["\(usage.total.compact) tokens · \(cost)", changeText].compactMap(\.self).joined(separator: "，"), project.map { "用最多：\($0)" }]
+        [["\(usage.total.compact) tokens · \(cost)", changeText].compactMap(\.self).joined(separator: " · "), project.map { loc("Top project: %@", $0) }]
             .compactMap(\.self).joined(separator: "\n")
     }
 

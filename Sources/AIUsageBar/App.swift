@@ -10,21 +10,21 @@ struct AIUsageBarApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuPanel().environment(model).environment(\.locale, .taiwan)
+            MenuPanel().environment(model).localized(model.language)
         } label: {
             MenuLabel(title: model.menuTitle).onAppear { model.registerShortcut() }
         }
         .menuBarExtraStyle(.window)
 
-        Window("用量統計", id: "stats") {
-            StatsView().environment(model).environment(\.locale, .taiwan)
+        Window(loc("Usage statistics"), id: "stats") {
+            StatsView().environment(model).localized(model.language)
         }
         .defaultSize(width: 1080, height: 780)
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
 
-        Settings { SettingsView().environment(model).environment(\.locale, .taiwan) }
+        Settings { SettingsView().environment(model).localized(model.language) }
     }
 }
 
@@ -73,6 +73,14 @@ final class UsageModel {
     private(set) var authorizing: Set<String> = []
     var isLoadingAccounts: Bool { loadingAccounts > 0 }
     private(set) var menuTitle = "—"
+    /// 介面語言；nil 是跟隨系統。
+    var language = UserDefaults.standard.string(forKey: "language") {
+        didSet {
+            UserDefaults.standard.set(language, forKey: "language")
+            Localization.use(language)
+            updateQuotas()
+        }
+    }
     /// 自訂的帳號名稱，以 `Account.id` 為鍵。
     private(set) var accountNames = UserDefaults.standard.dictionary(forKey: "accountNames") as? [String: String] ?? [:]
     var isPrivate = UserDefaults.standard.bool(forKey: "isPrivate") { didSet { UserDefaults.standard.set(isPrivate, forKey: "isPrivate") } }
@@ -118,6 +126,7 @@ final class UsageModel {
     private let interval: TimeInterval = 60
 
     init() {
+        Localization.use(UserDefaults.standard.string(forKey: "language"))
         let binary = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ccusage")
         store = UsageStore(binary: binary, directory: .applicationSupportDirectory.appending(path: "AIUsageBar"))
         watcher = Watcher(paths: adapters.flatMap(\.watched)) { [weak self] in
@@ -163,7 +172,7 @@ final class UsageModel {
         guard !accounts.isEmpty else { return }
         let active = activeClaude?.id
         let new = Status(accounts: accounts, titles: Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, title(of: $0)) }), active: active,
-                         block: snapshot.currentBlock(at: now, account: active))
+                         block: snapshot.currentBlock(at: now, account: active), language: language)
         guard new != status, (try? new.write()) != nil else { return }
         // 系統限制小工具每天更新的次數，畫面沒變就半小時才通知一次。
         if !new.looksSame(as: status) || now.timeIntervalSince(widgetReloadedAt) > 1800 {
@@ -188,7 +197,7 @@ final class UsageModel {
         UserDefaults.standard.set(try? JSONEncoder().encode(shortcut), forKey: "shortcut")
         isShortcutTaken = !hotKey.register(hasShortcut ? shortcut : nil) { [weak self] in
             guard let self else { return }
-            floatingPanel.toggle(MenuPanel().environment(self).environment(\.locale, .taiwan))
+            floatingPanel.toggle(MenuPanel().environment(self).localized(language))
         }
     }
     func closeFloatingPanel() { floatingPanel.close() }
@@ -209,15 +218,17 @@ final class UsageModel {
 
     /// 區間紀錄裡的帳號代號轉成顯示名稱。帳號已不在清單裡時，代號本身就含有 email。
     func accountTitle(_ id: String?) -> String {
-        guard let id else { return "無法歸屬" }
+        guard let id else { return loc("Unattributed") }
         if let account = accounts.first(where: { $0.id == id }) { return title(of: account) }
         let parts = id.split(separator: "|").map(String.init), name = Provider(rawValue: parts[0])?.name ?? parts[0]
-        return !isPrivate && parts.count > 1 && parts[1].contains("@") ? parts[1] : name
+        if isPrivate || parts.count < 2 { return name }
+        // 已經登出的帳號只剩帳號 ID，取開頭幾碼區分。
+        return parts[1].contains("@") ? parts[1] : "\(name) \(parts[1].prefix(8))"
     }
 
     func hidingNames(_ projects: [Summary]) -> [Summary] {
         guard isPrivate else { return projects }
-        return projects.enumerated().map { index, item in var item = item; item.label = "專案 \(index + 1)"; return item }
+        return projects.enumerated().map { index, item in var item = item; item.label = loc("Project %@", "\(index + 1)"); return item }
     }
     /// 每小時紀錄裡出現過的帳號。
     var usageAccounts: [String] { Set(hours.compactMap(\.account)).sorted() }
@@ -276,7 +287,7 @@ final class UsageModel {
         let before = loginAlerts, due = loginAlerts.check(accounts, at: now)
         for issue in LoginIssue.allCases {
             let names = names(of: due.filter { $0.issue == issue }.map(\.account))
-            if !names.isEmpty { send(issue.label, names.joined(separator: "、")) }
+            if !names.isEmpty { send(issue.label, names.joined(separator: ", ")) }
         }
         if loginAlerts != before { UserDefaults.standard.set(try? JSONEncoder().encode(loginAlerts), forKey: "loginAlerts") }
     }
@@ -303,7 +314,7 @@ final class UsageModel {
             warnedSessions.append(spike.tool + "/" + spike.session)
             let project = isPrivate ? nil : spike.project.map { ($0 as NSString).lastPathComponent }
             send([project, toolName(spike.tool)].compactMap(\.self).joined(separator: " · "),
-                 "工作階段 \(spike.session.suffix(8)) 這小時已用 \(spike.cost.money)，平常約 \(spike.typical.money)")
+                 loc("Session %1$@ used %2$@ this hour; usually about %3$@", "\(spike.session.suffix(8))", spike.cost.money, spike.typical.money))
         }
         warnedSessions = warnedSessions.suffix(500)
         UserDefaults.standard.set(warnedSessions, forKey: "warnedSessions")
@@ -319,10 +330,12 @@ final class UsageModel {
         guard isNotifying else { return }
         let before = alerts
         for alert in alerts.check(accounts, at: now) {
-            let name = "\(alert.account.provider.name) \(alert.meter.name)"
+            let name = "\(alert.account.provider.name) \(alert.meter.label)"
             switch alert.kind {
-            case .reached: send(title(of: alert.account), "\(name) 已用 \(Int(alert.meter.usedPercent.rounded()))%" + (alert.meter.resetsAt.map { "，\($0.countdown) 後重置" } ?? ""))
-            case .reset: send(title(of: alert.account), "\(name) 已重置")
+            case .reached:
+                let used = "\(Int(alert.meter.usedPercent.rounded()))%"
+                send(title(of: alert.account), alert.meter.resetsAt.map { loc("%1$@ at %2$@, resets in %3$@", name, used, $0.countdown) } ?? loc("%1$@ at %2$@", name, used))
+            case .reset: send(title(of: alert.account), loc("%@ has reset", name))
             }
         }
         if alerts != before { UserDefaults.standard.set(try? JSONEncoder().encode(alerts), forKey: "quotaAlerts") }

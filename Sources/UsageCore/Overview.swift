@@ -64,7 +64,16 @@ public struct OverviewSection: Codable, Hashable, Identifiable, Sendable {
     public var isCollapsed = false
     public var cards: [OverviewCard]
 
-    public init(_ title: String, _ cards: [OverviewCard] = []) { (self.title, self.cards) = (title, cards) }
+    /// 顯示用的名稱。預設的名稱跟著語言走，自己取的照原樣。
+    public var name: String {
+        get { loc(title) }
+        // 欄位沒改過也可能寫回來，這時不能把譯文存成名稱。
+        set { if newValue != name { title = newValue } }
+    }
+    /// 有多語言之前，預設名稱存的是中文。
+    private static let legacyTitles = ["用量": "Usage", "活動": "Activity", "額度": "Quota", "分析": "Analysis", "新區塊": "New section"]
+
+    public init(_ title: String, _ cards: [OverviewCard] = []) { (self.title, self.cards) = (Self.legacyTitles[title] ?? title, cards) }
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init((try? c.decode(String.self, forKey: .title)) ?? "", try c.decode([Lossy<OverviewCard>].self, forKey: .cards).compactMap(\.value))
@@ -93,10 +102,10 @@ public struct OverviewLayout: Codable, Hashable, Sendable {
 
     public static var standard: OverviewLayout {
         OverviewLayout([
-            OverviewSection("用量", [.init(.lifetime, .wide), .init(.usage, span: .today), .init(.usage, span: .thisWeek), .init(.usage, span: .thisMonth), .init(.weeklyDigest)]),
-            OverviewSection("活動", [.init(.dailyHeatmap, .large), .init(.hourHeatmap, .large, span: .d90)]),
-            OverviewSection("額度", [.init(.quota, .wide), .init(.worth)]),
-            OverviewSection("分析", [.init(.trend, .large), .init(.tools), .init(.models), .init(.projects), .init(.commitCost), .init(.cacheRate), .init(.sessions)]),
+            OverviewSection(locKey("Usage"), [.init(.lifetime, .wide), .init(.usage, span: .today), .init(.usage, span: .thisWeek), .init(.usage, span: .thisMonth), .init(.weeklyDigest)]),
+            OverviewSection(locKey("Activity"), [.init(.dailyHeatmap, .large), .init(.hourHeatmap, .large, span: .d90)]),
+            OverviewSection(locKey("Quota"), [.init(.quota, .wide), .init(.worth)]),
+            OverviewSection(locKey("Analysis"), [.init(.trend, .large), .init(.tools), .init(.models), .init(.projects), .init(.commitCost), .init(.cacheRate), .init(.sessions)]),
         ])
     }
 

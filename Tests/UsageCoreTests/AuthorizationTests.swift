@@ -31,11 +31,11 @@ import Testing
         #expect(await unlock(["new": login(expiresIn: -1), "old": login(expiresIn: 60)]) == (nil, ["new", "old"]))
     }
     @Test func reportsFailure() async {
-        #expect(await unlock(["new": .denied(errSecAuthFailed), "old": .denied(errSecAuthFailed)]) == ("授權失敗（-25293）", ["new", "old"]))
+        #expect(await unlock(["new": .denied(errSecAuthFailed), "old": .denied(errSecAuthFailed)]) == ("Access failed (-25293)", ["new", "old"]))
         // 按了拒絕就不再跳下一個視窗。
-        #expect(await unlock(["new": .denied(errSecUserCanceled), "old": login(expiresIn: 60)]) == ("已取消", ["new"]))
+        #expect(await unlock(["new": .denied(errSecUserCanceled), "old": login(expiresIn: 60)]) == ("Canceled", ["new"]))
     }
     @Test func noticesTemporaryPermission() async {
-        #expect(await unlock(["new": login(expiresIn: 60), "old": .unusable], later: .denied(errSecAuthFailed)) == ("只允許了這一次", ["new"]))
+        #expect(await unlock(["new": login(expiresIn: 60), "old": .unusable], later: .denied(errSecAuthFailed)) == ("Allowed only once", ["new"]))
     }
 }

@@ -6,8 +6,8 @@ public enum DateSpan: String, Codable, CaseIterable, Sendable {
 
     public var label: String {
         switch self {
-        case .today: "今天"; case .d3: "3d"; case .d7: "7d"; case .d30: "30d"; case .d90: "90d"
-        case .thisWeek: "本週"; case .thisMonth: "本月"; case .all: "全部時間"
+        case .today: loc("Today"); case .d3: "3d"; case .d7: "7d"; case .d30: "30d"; case .d90: "90d"
+        case .thisWeek: loc("This week"); case .thisMonth: loc("This month"); case .all: loc("All time")
         }
     }
     /// 起訖日期（含）。「3d」是含今天在內的三天。

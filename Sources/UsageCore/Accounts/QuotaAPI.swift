@@ -93,7 +93,7 @@ enum QuotaAPI {
         let credits = dict(json["credits"])
         return Report(identity: json["email"] as? String, plan: (json["plan_type"] as? String)?.capitalized,
                       meters: windows(dict(json["rate_limit"])) + extra,
-                      credits: credits["has_credits"] as? Bool == true ? (credits["balance"] as? String).map { "點數 \($0)" } : nil)
+                      credits: credits["has_credits"] as? Bool == true ? credits["balance"] as? String : nil)
     }
 
     private static func copilot(_ json: [String: Any]) -> Report? {
@@ -137,7 +137,7 @@ enum QuotaAPI {
         if let allowance, let balance, allowance > 0,
            let item = Meter("每月", used: (allowance - balance) / allowance * 100, resetsAt: date(period["until"]), startsAt: date(period["from"])) { meters.append(item) }
         let purchased = dict(json["purchased"])["balance_usd"] as? Double
-        return Report(plan: meters.isEmpty ? "無內含額度" : nil, meters: meters, credits: purchased.map { "點數 " + dollars($0) })
+        return Report(plan: meters.isEmpty ? locKey("No included quota") : nil, meters: meters, credits: purchased.map { dollars($0) })
     }
 
     private static func openCodeGo(_ json: [String: Any]) -> Report? {
@@ -163,7 +163,7 @@ enum QuotaAPI {
         let monthly = used.flatMap { used in base.flatMap { $0 > 0 ? used / $0 * 100 : nil } }
         return Report(plan: monthly == nil ? nil : "Kilo Pass",
                       meters: [Meter("每月", used: monthly, resetsAt: date(subscription["nextBillingAt"]))].compactMap(\.self),
-                      credits: "點數 " + dollars(balance / 1_000_000))
+                      credits: dollars(balance / 1_000_000))
     }
 
     /// `agy usage --json`，Google 官方文件列出的指令。

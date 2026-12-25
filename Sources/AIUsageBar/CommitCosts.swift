@@ -21,7 +21,7 @@ private struct CommitCostLoader: ViewModifier {
 private extension CommitCosts {
     func hidingNames(_ isPrivate: Bool) -> [RepoCost] {
         guard isPrivate else { return repos }
-        return repos.enumerated().map { index, item in var item = item; item.name = "專案 \(index + 1)"; return item }
+        return repos.enumerated().map { index, item in var item = item; item.name = loc("Project %@", "\(index + 1)"); return item }
     }
 }
 
@@ -39,18 +39,18 @@ struct CommitCostView: View {
                     Text(costs.average?.money ?? "—").font(.system(size: 36, weight: .semibold))
                     Text("/ commit").font(.title3).foregroundStyle(.secondary)
                     Spacer()
-                    Text("\(costs.commits.formatted()) commits").font(.title3).foregroundStyle(.secondary)
+                    Text("\(costs.commits.grouped) commits").font(.title3).foregroundStyle(.secondary)
                 }
                 .monospacedDigit()
                 Table(costs.hidingNames(model.isPrivate).sorted(using: order), sortOrder: $order) {
                     TableColumn("Repo", value: \.name) { Text($0.name).lineLimit(1).truncationMode(.middle).help(model.isPrivate ? "" : $0.id) }.width(min: 180, ideal: 260)
-                    TableColumn("估算費用", value: \.cost) { Text($0.usage.costText).monospacedDigit() }.width(min: 90, ideal: 110).alignment(.numeric)
-                    TableColumn("Commits", value: \.commitOrder) { Text($0.commits?.formatted() ?? "—").monospacedDigit().help($0.commits == nil ? "無法讀取 git 紀錄" : "") }
+                    TableColumn(loc("Est. cost"), value: \.cost) { Text($0.usage.costText).monospacedDigit() }.width(min: 90, ideal: 110).alignment(.numeric)
+                    TableColumn("Commits", value: \.commitOrder) { Text($0.commits?.grouped ?? "—").monospacedDigit().help($0.commits == nil ? loc("Couldn’t read git history") : "") }
                         .width(min: 80, ideal: 90).alignment(.numeric)
-                    TableColumn("每次 commit", value: \.averageOrder) { Text($0.average?.money ?? "—").monospacedDigit() }.width(min: 100, ideal: 120).alignment(.numeric)
+                    TableColumn(loc("Cost per commit"), value: \.averageOrder) { Text($0.average?.money ?? "—").monospacedDigit() }.width(min: 100, ideal: 120).alignment(.numeric)
                 }
                 if costs.unmatched.total > 0 {
-                    HStack { Text("沒有對應的 repo"); Spacer(); Text(costs.unmatched.costText).monospacedDigit() }
+                    HStack { Text(loc("No matching repo")); Spacer(); Text(costs.unmatched.costText).monospacedDigit() }
                         .foregroundStyle(.secondary).padding(.bottom, 14)
                 }
             } else { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
@@ -71,20 +71,20 @@ struct CommitCostCard: View {
         let bounds = span.bounds(at: .now)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("每次 commit").font(.headline)
+                Text(loc("Cost per commit")).font(.headline)
                 Spacer()
                 Text([span.label, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")).foregroundStyle(.secondary)
             }
             HStack(alignment: .firstTextBaseline) {
                 Text(costs?.average?.money ?? "—").font(.system(size: 28, weight: .semibold))
                 Spacer()
-                if let costs { Text("\(costs.commits.formatted()) commits").foregroundStyle(.secondary) }
+                if let costs { Text("\(costs.commits.grouped) commits").foregroundStyle(.secondary) }
             }
             Grid(alignment: .trailing, horizontalSpacing: 14, verticalSpacing: 6) {
                 ForEach((costs?.hidingNames(model.isPrivate) ?? []).filter { $0.average != nil }.prefix(limit)) { repo in
                     GridRow {
                         Text(repo.name).lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                        Text(repo.commits?.formatted() ?? "").foregroundStyle(.secondary)
+                        Text(repo.commits?.grouped ?? "").foregroundStyle(.secondary)
                         Text(repo.average?.money ?? "")
                     }
                 }

@@ -151,13 +151,13 @@ public actor AccountStore {
         var notice: String?
         for item in items.sorted(by: { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }) {
             switch await load(item, interactive: true) {
-            case .denied(errSecUserCanceled): return "已取消"
-            case .denied(let code): notice = "授權失敗（\(code)）"
+            case .denied(errSecUserCanceled): return loc("Canceled")
+            case .denied(let code): notice = loc("Access failed (%@)", "\(code)")
             case .unusable: continue
             case .login(let login):
                 if login.isExpired(at: now) { continue }
                 // macOS 可能分兩個視窗詢問，少一個「永遠允許」，下次開啟就讀不到，所以當場確認。
-                if case .denied = await read(item, false) { return "只允許了這一次" }
+                if case .denied = await read(item, false) { return loc("Allowed only once") }
                 return nil
             }
         }
@@ -191,13 +191,13 @@ public actor AccountStore {
             backoffs[id, default: Backoff()].fail(at: now, retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
             switch status {
             case 401, 403: account.state = .needsLogin; account.meters = []
-            case 429: account.state = .failed("暫時限流")
-            case 200: account.state = .failed("回應格式已變更")
+            case 429: account.state = .failed(locKey("Rate limited"))
+            case 200: account.state = .failed(locKey("Response format changed"))
             default: account.state = .failed("HTTP \(status)")
             }
         } catch {
             backoffs[id, default: Backoff()].fail(at: now, retryAfter: nil)
-            account.state = .failed("無法連線")
+            account.state = .failed(locKey("Couldn’t connect"))
         }
     }
 
@@ -216,7 +216,7 @@ public actor AccountStore {
             backoffs[id] = nil
         } else {
             backoffs[id, default: Backoff()].fail(at: now, retryAfter: nil)
-            account.state = .failed("agy 沒有回報額度")
+            account.state = .failed(locKey("agy returned no quota"))
         }
     }
 

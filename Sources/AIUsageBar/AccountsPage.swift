@@ -17,7 +17,7 @@ struct AccountsPage: View {
                     ForEach(accounts.filter { !$0.isUnused }) { AccountCard(account: $0, title: model.title(of: $0), now: context.date) }
                     let unused = accounts.filter(\.isUnused)
                     if !unused.isEmpty {
-                        DisclosureGroup("已不使用（\(unused.count)）") {
+                        DisclosureGroup(loc("Unused (%@)", "\(unused.count)")) {
                             ForEach(unused) { AccountCard(account: $0, title: model.title(of: $0), now: context.date) }.padding(.top, 8)
                         }
                         .foregroundStyle(.secondary)
@@ -26,11 +26,11 @@ struct AccountsPage: View {
                 .padding(20)
             }
         }
-        .overlay { if model.accounts.isEmpty { if model.isLoadingAccounts { ProgressView() } else { Text("沒有找到已登入的帳號").foregroundStyle(.secondary) } } }
+        .overlay { if model.accounts.isEmpty { if model.isLoadingAccounts { ProgressView() } else { Text(loc("No signed-in accounts found")).foregroundStyle(.secondary) } } }
         .toolbar {
             ToolbarItem {
-                Button("重新整理", systemImage: "arrow.clockwise") { Task { await model.refreshAccounts(.all, manual: true) } }
-                    .disabled(model.isLoadingAccounts).help("重新整理")
+                Button(loc("Refresh"), systemImage: "arrow.clockwise") { Task { await model.refreshAccounts(.all, manual: true) } }
+                    .disabled(model.isLoadingAccounts).help(loc("Refresh"))
             }
         }
         // 只在分頁開著時更新，離開就停。
@@ -60,7 +60,7 @@ private struct AccountCard: View {
                     HStack(spacing: 8) {
                         Text(title).font(.headline).truncationMode(.middle).help(title).textSelection(.enabled)
                         if let plan = account.plan {
-                            Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize()
+                            Text(loc(plan)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize()
                         }
                     }
                     if !details.isEmpty { Text(details).font(.callout).foregroundStyle(.secondary).truncationMode(.middle).help(details) }
@@ -73,15 +73,15 @@ private struct AccountCard: View {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
                     ForEach(account.meters) { meter in
                         GridRow {
-                            Text(meter.name).lineLimit(1).frame(width: 130, alignment: .leading).help(meter.name)
+                            Text(meter.label).lineLimit(1).frame(width: 130, alignment: .leading).help(meter.label)
                             PaceBar(meter: meter, tint: Palette.slots[0], now: now)
                             Text("\(Int(meter.usedPercent.rounded()))%").frame(width: 48, alignment: .trailing)
                             Group {
                                 if let runsOut = Forecast(meter, at: now)?.runsOutAt {
                                     Label(shortDuration(runsOut.timeIntervalSince(now)), systemImage: "hourglass").foregroundStyle(.orange)
-                                        .help("照目前速度會在重置前用完；\(meter.resetsAt?.countdown ?? "") 後重置")
+                                        .help(loc("At this rate it runs out before the reset in %@", meter.resetsAt?.countdown ?? ""))
                                 } else if let reset = meter.resetsAt {
-                                    Label(shortDuration(reset.timeIntervalSince(now)), systemImage: "arrow.counterclockwise").help("重置")
+                                    Label(shortDuration(reset.timeIntervalSince(now)), systemImage: "arrow.counterclockwise").help(loc("Reset"))
                                 } else { Text("") }
                             }
                             .font(.callout).foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
@@ -93,43 +93,43 @@ private struct AccountCard: View {
             }
             if let curve = model.history.curve(account: account.id, meter: "每週", since: now - 30 * 86_400) {
                 Chart(curve, id: \.time) {
-                    LineMark(x: .value("時間", $0.time), y: .value("每週", $0.used)).interpolationMethod(.stepEnd)
+                    LineMark(x: .value(loc("Time"), $0.time), y: .value(loc("Weekly"), $0.used)).interpolationMethod(.stepEnd)
                 }
                 .foregroundStyle(Palette.slots[0])
                 .chartYScale(domain: 0...100)
                 .chartYAxis { AxisMarks(values: [0, 50, 100]) { value in AxisGridLine(); AxisValueLabel { Text("\(value.as(Int.self) ?? 0)%") } } }
                 .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) { _ in AxisValueLabel(format: .dateTime.month(.defaultDigits).day()) } }
                 .frame(height: 70)
-                .accessibilityLabel("每週額度曲線")
+                .accessibilityLabel(loc("Weekly quota history"))
             }
             if let worth = model.worth(of: account, at: now) { WorthLine(worth: worth) }
-            if let credits = account.credits { Text(credits).monospacedDigit().foregroundStyle(.secondary) }
+            if let credits = account.credits { Text(loc("Credits %@", credits)).monospacedDigit().foregroundStyle(.secondary) }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quinary, in: .rect(cornerRadius: 10))
         .contentShape(.rect)
         .contextMenu {
-            Button("重新命名…", systemImage: "pencil") {
+            Button(loc("Rename…"), systemImage: "pencil") {
                 name = model.accountNames[account.id] ?? ""
                 isRenaming = true
             }
             if model.snapshot.monthCost(of: account, at: now) != nil {
-                Button("月費…", systemImage: "creditcard") {
+                Button(loc("Monthly fee…"), systemImage: "creditcard") {
                     fee = model.fee(of: account).map { $0.formatted(.number.grouping(.never)) } ?? ""
                     isEditingFee = true
                 }
             }
         }
-        .alert("月費（US$）", isPresented: $isEditingFee) {
+        .alert(loc("Monthly fee (US$)"), isPresented: $isEditingFee) {
             TextField(PlanPrice.monthly(account).map { $0.formatted(.number.grouping(.never)) } ?? "0", text: $fee)
-            Button("完成") { model.setFee(Double(fee.trimmingCharacters(in: .whitespaces)).flatMap { $0 >= 0 ? $0 : nil }, of: account) }
-            Button("取消", role: .cancel) {}
+            Button(loc("Done")) { model.setFee(Double(fee.trimmingCharacters(in: .whitespaces)).flatMap { $0 >= 0 ? $0 : nil }, of: account) }
+            Button(loc("Cancel"), role: .cancel) {}
         }
-        .alert("重新命名", isPresented: $isRenaming) {
+        .alert(loc("Rename"), isPresented: $isRenaming) {
             TextField(account.identity ?? account.provider.name, text: $name)
-            Button("完成") { model.rename(account, to: name) }
-            Button("取消", role: .cancel) {}
+            Button(loc("Done")) { model.rename(account, to: name) }
+            Button(loc("Cancel"), role: .cancel) {}
         }
     }
 
@@ -137,22 +137,22 @@ private struct AccountCard: View {
     private var details: String {
         ([title == account.provider.name ? nil : account.provider.name, model.accountNames[account.id] == nil || model.isPrivate ? nil : account.identity,
           model.isPrivate || title.contains(account.organization ?? "\u{0}") ? nil : account.organization]
-            .compactMap(\.self) + [account.origins.filter { $0 != account.provider.name }.joined(separator: "、"), oldLogin])
+            .compactMap(\.self) + [account.origins.filter { $0 != account.provider.name }.joined(separator: ", "), oldLogin])
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }
     private var oldLogin: String {
         guard account.meters.isEmpty, let date = account.loginUpdatedAt, now.timeIntervalSince(date) > 30 * 86_400 else { return "" }
-        return "上次登入 " + date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).locale(.taiwan))
+        return loc("Last sign-in %@", date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).locale(Localization.locale)))
     }
 
-    private func sourceText(_ date: Date) -> String { "\(account.source.label) · \(shortDuration(now.timeIntervalSince(date))) 前" }
+    private func sourceText(_ date: Date) -> String { "\(account.source.label) · " + loc("%@ ago", shortDuration(now.timeIntervalSince(date))) }
 
     /// 只看這個帳號自己的狀態；其他帳號查詢較慢時不能擋住這個按鈕。
     @ViewBuilder private var authorization: some View {
         if model.authorizing.contains(account.id) { ProgressView().controlSize(.small) }
         else {
             if let notice = account.notice { Label(notice, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-            Button("授權讀取") { Task { await model.authorizeAccount(account.id) } }
+            Button(loc("Allow access")) { Task { await model.authorizeAccount(account.id) } }
         }
     }
 
@@ -168,10 +168,10 @@ private struct AccountCard: View {
         }
         case .needsLogin: HStack(spacing: 10) {
             if !account.meters.isEmpty, let date = account.updatedAt { Text(sourceText(date)) }
-            Label("需要重新登入", systemImage: "person.crop.circle.badge.exclamationmark")
+            Label(loc("Sign-in required"), systemImage: "person.crop.circle.badge.exclamationmark")
         }
-        case .outdated: Label("資料已過期", systemImage: "clock.badge.exclamationmark")
-        case .failed(let message): Label(message, systemImage: "exclamationmark.triangle")
+        case .outdated: Label(loc("Data expired"), systemImage: "clock.badge.exclamationmark")
+        case .failed(let message): Label(loc(message), systemImage: "exclamationmark.triangle")
         }
     }
 }
@@ -181,11 +181,11 @@ struct WorthLine: View {
     let worth: Worth
     var body: some View {
         HStack(spacing: 6) {
-            Text("本月 ≈ \(worth.cost.money)")
+            Text(loc("Month ≈ %@", worth.cost.money))
             if let fee = worth.fee { Text("/ \(fee.axisMoney)").foregroundStyle(.secondary) }
             if let multiple = worth.multiple, !worth.isIdle { Text("\(multiple.formatted(.number.precision(.fractionLength(multiple < 10 ? 1 : 0))))×").fontWeight(.semibold) }
-            if worth.isIdle { Label("閒置", systemImage: "moon.zzz").foregroundStyle(.secondary) }
+            if worth.isIdle { Label(loc("Idle"), systemImage: "moon.zzz").foregroundStyle(.secondary) }
         }
-        .monospacedDigit().help("以 API 公開價格估算")
+        .monospacedDigit().help(loc("Estimated from public API prices"))
     }
 }

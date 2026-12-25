@@ -4,16 +4,17 @@ import WidgetKit
 
 @main
 struct QuotaWidgets: WidgetBundle {
+    init() { Localization.use(Status.fileOutsideSandbox.flatMap { Status.read(from: $0) }?.language) }
     var body: some Widget { QuotaWidget() }
 }
 
 struct QuotaWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "quota", provider: Provider()) { entry in
-            QuotaView(entry: entry).environment(\.locale, .taiwan).containerBackground(.background, for: .widget)
+            QuotaView(entry: entry).environment(\.locale, Localization.locale).containerBackground(.background, for: .widget)
         }
-        .configurationDisplayName("額度")
-        .description("各帳號的 5h 與每週額度")
+        .configurationDisplayName(loc("Quota"))
+        .description(loc("5h and weekly quota for each account"))
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -32,7 +33,11 @@ struct Provider: TimelineProvider {
         let accounts = read(), now = Date()
         completion(Timeline(entries: (0..<60).map { Entry(date: now + Double($0) * 60, accounts: accounts) }, policy: .atEnd))
     }
-    private func read() -> [Status.Item] { Status.fileOutsideSandbox.flatMap { Status.read(from: $0) }?.glance ?? [] }
+    private func read() -> [Status.Item] {
+        let status = Status.fileOutsideSandbox.flatMap { Status.read(from: $0) }
+        Localization.use(status?.language)
+        return status?.glance ?? []
+    }
 }
 
 struct QuotaView: View {
@@ -70,7 +75,7 @@ private struct AccountView: View {
         return VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(meter.percent).font(.system(size: size, weight: .semibold)).dimmed(account, at: now)
-                Text(name).font(.caption).foregroundStyle(.secondary)
+                Text(Meter.label(name)).font(.caption).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 if let reset = meter?.resetsAt { Text(shortDuration(reset.timeIntervalSince(now))).font(.caption).foregroundStyle(.secondary) }
             }
@@ -89,7 +94,7 @@ private struct AccountsView: View {
             GridRow {
                 Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
                 Text("5h")
-                Text("每週")
+                Text(Meter.label("每週"))
             }
             .font(.caption2).foregroundStyle(.secondary)
             ForEach(Array(accounts.enumerated()), id: \.offset) { index, account in
@@ -132,7 +137,7 @@ private struct NameLabel: View {
                 Text(account.name).truncationMode(.middle)
             }
             if let age = account.age(at: now) {
-                Label("\(shortDuration(age)) 前", systemImage: "clock.badge.exclamationmark").font(.caption2).foregroundStyle(.orange)
+                Label(loc("%@ ago", shortDuration(age)), systemImage: "clock.badge.exclamationmark").font(.caption2).foregroundStyle(.orange)
             }
         }
     }

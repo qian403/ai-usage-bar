@@ -23,7 +23,7 @@ public extension Status {
                 return item
             }
         }
-        return other.map { shown($0) == shown(self) } ?? false
+        return other.map { $0.language == language && shown($0) == shown(self) } ?? false
     }
 }
 

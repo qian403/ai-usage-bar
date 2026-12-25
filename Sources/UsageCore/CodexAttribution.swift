@@ -5,7 +5,7 @@ enum CodexHome {
     static func all(home: String = NSHomeDirectory()) -> [(path: String, origin: String)] {
         let manager = FileManager.default, orca = home + "/Library/Application Support/orca"
         func names(_ folder: String) -> [String] { ((try? manager.contentsOfDirectory(atPath: folder)) ?? []).sorted() }
-        let custom = names(home).filter { $0.hasPrefix(".codex-") }.map { ("\(home)/\($0)", "Codex（~/\($0)）") }
+        let custom = names(home).filter { $0.hasPrefix(".codex-") }.map { ("\(home)/\($0)", "Codex (~/\($0))") }
         let managed = ["\(orca)/codex-runtime-home/home"] + names(orca + "/codex-accounts").map { "\(orca)/codex-accounts/\($0)/home" }
         return ([(home + "/.codex", "Codex")] + custom + managed.map { ($0, "Orca") }).filter { path, _ in
             ["auth.json", "sessions"].contains { manager.fileExists(atPath: "\(path)/\($0)") }

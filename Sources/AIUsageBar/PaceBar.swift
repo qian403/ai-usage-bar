@@ -25,8 +25,9 @@ struct PaceBar: View {
         }
         .frame(height: 6)
         .accessibilityElement()
-        .accessibilityLabel(meter.name)
-        .accessibilityValue("\(Int(meter.usedPercent.rounded()))%" + (pace.map { "，平均節奏 \(Int(($0 * 100).rounded()))%" } ?? ""))
-        .help(pace.map { "平均節奏 \(Int(($0 * 100).rounded()))%" } ?? "")
+        .accessibilityLabel(meter.label)
+        .accessibilityValue(pace.map { loc("%1$@, even pace %2$@", percent(meter.usedPercent), percent($0 * 100)) } ?? percent(meter.usedPercent))
+        .help(pace.map { loc("Even pace %@", percent($0 * 100)) } ?? "")
     }
+    private func percent(_ value: Double) -> String { "\(Int(value.rounded()))%" }
 }

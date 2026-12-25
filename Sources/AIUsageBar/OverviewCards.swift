@@ -5,9 +5,9 @@ import UsageCore
 extension CardKind {
     var title: String {
         switch self {
-        case .lifetime: "全部時間"; case .usage: "用量"; case .trend: "趨勢"; case .dailyHeatmap: "每日熱力圖"; case .hourHeatmap: "時段熱力圖"
-        case .quota: "帳號額度"; case .quotaPace: "額度節奏"; case .worth: "方案價值"; case .tools: "工具"; case .models: "模型"; case .projects: "專案"
-        case .sessions: "最近工作階段"; case .cacheRate: "快取命中率"; case .commitCost: "每次 commit"; case .weeklyDigest: "上週"
+        case .lifetime: loc("All time"); case .usage: loc("Usage"); case .trend: loc("Trend"); case .dailyHeatmap: loc("Daily heatmap"); case .hourHeatmap: loc("Hour heatmap")
+        case .quota: loc("Account quotas"); case .quotaPace: loc("Quota pace"); case .worth: loc("Plan value"); case .tools: loc("Tools"); case .models: loc("Models"); case .projects: loc("Projects")
+        case .sessions: loc("Recent sessions"); case .cacheRate: loc("Cache hit rate"); case .commitCost: loc("Cost per commit"); case .weeklyDigest: loc("Last week")
         }
     }
     var icon: String {
@@ -39,11 +39,11 @@ struct OverviewCardView: View {
         case .usage: FigureCard(title: scope, rows: rows, tools: card.size == .small ? 2 : limit + 1)
         case .trend: TrendCard(scope: scope, rows: rows, metric: card.metric)
         case .dailyHeatmap:
-            DailyHeatmap(title: heading("每日"), days: model.snapshot.rows.daily(tool: card.tool, account: account, hours: model.hours), metric: card.metric)
+            DailyHeatmap(title: heading(loc("Daily")), days: model.snapshot.rows.daily(tool: card.tool, account: account, hours: model.hours), metric: card.metric)
                 .task { await model.loadHours() }
         case .hourHeatmap:
             let bounds = card.span.bounds(at: .now)
-            HourHeatmap(title: heading("時段"), detail: card.span.label, grid: model.hours.heatmap(tool: card.tool, account: account, from: bounds.from, through: bounds.through))
+            HourHeatmap(title: heading(loc("Hour of week")), detail: card.span.label, grid: model.hours.heatmap(tool: card.tool, account: account, from: bounds.from, through: bounds.through))
                 .overlay { if model.hours.isEmpty { ProgressView() } }
                 .task { await model.loadHours() }
         case .quota: QuotaCard(account: card.account)
@@ -124,8 +124,8 @@ private struct TrendCard: View {
         VStack(alignment: .leading, spacing: 10) {
             CardHeader(title: metric.label, detail: scope)
             Chart(bars) {
-                BarMark(x: .value("日期", $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.label, $0.value), width: .ratio(0.7))
-                    .foregroundStyle(by: .value("工具", toolName($0.tool)))
+                BarMark(x: .value(loc("Date"), $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.label, $0.value), width: .ratio(0.7))
+                    .foregroundStyle(by: .value(loc("Tools"), toolName($0.tool)))
             }
             .chartForegroundStyleScale(domain: tools.map(toolName), range: tools.map(Palette.tool))
             .chartLegend(tools.count > 1 ? .visible : .hidden)
@@ -174,7 +174,7 @@ private struct SessionsCard: View {
                     GridRow {
                         HStack(spacing: 6) {
                             Circle().fill(Palette.tool(item.tool ?? "")).frame(width: 8, height: 8).help(toolName(item.tool ?? ""))
-                            Text(model.isPrivate ? toolName(item.tool ?? "") : item.project ?? "未知").lineLimit(1).truncationMode(.middle)
+                            Text(model.isPrivate ? toolName(item.tool ?? "") : item.project ?? loc("Unknown")).lineLimit(1).truncationMode(.middle)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         if let date = item.lastActivity { Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) : .dateTime.month(.twoDigits).day(.twoDigits)).foregroundStyle(.secondary).fixedSize() } else { Text("—") }
@@ -205,10 +205,10 @@ private struct QuotaCard: View {
                             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 5) {
                                 ForEach(meters(item)) { meter in
                                     GridRow {
-                                        Text(meter.name).lineLimit(1).foregroundStyle(.secondary).help(meter.name)
+                                        Text(meter.label).lineLimit(1).foregroundStyle(.secondary).help(meter.label)
                                         PaceBar(meter: meter, tint: Palette.slots[0], now: context.date).frame(minWidth: 60)
                                         Text("\(Int(meter.usedPercent.rounded()))%").fixedSize().gridColumnAlignment(.trailing)
-                                        Text(meter.resetsAt.map { shortDuration($0.timeIntervalSince(context.date)) } ?? "").foregroundStyle(.secondary).fixedSize().help("重置").gridColumnAlignment(.trailing)
+                                        Text(meter.resetsAt.map { shortDuration($0.timeIntervalSince(context.date)) } ?? "").foregroundStyle(.secondary).fixedSize().help(loc("Reset")).gridColumnAlignment(.trailing)
                                     }
                                 }
                             }
