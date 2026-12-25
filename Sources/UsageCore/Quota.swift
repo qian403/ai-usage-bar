@@ -153,6 +153,16 @@ enum OrcaQuota {
     }
 }
 
+public extension Meter {
+    /// 區間長度；不是固定長度的額度沒有。
+    var length: TimeInterval? { name.hasSuffix("5h") ? 18_000 : name.hasSuffix("每週") ? 604_800 : nil }
+    /// 區間已經過了多少，也就是平均分配時此刻該用掉的比例。
+    func elapsedFraction(at now: Date) -> Double? {
+        guard let length, let resetsAt, resetsAt > now else { return nil }
+        return min(1, max(0, 1 - resetsAt.timeIntervalSince(now) / length))
+    }
+}
+
 /// 照目前速度，到重置時會用到多少。
 public struct Forecast: Equatable, Sendable {
     public var projectedPercent: Double
@@ -161,11 +171,8 @@ public struct Forecast: Equatable, Sendable {
 
     /// 區間剛開始時速度還沒有意義，過了 5% 才估。
     public init?(_ meter: Meter, at now: Date) {
-        guard let reset = meter.resetsAt, reset > now, meter.usedPercent > 0 else { return nil }
-        let length: TimeInterval
-        if meter.name.hasSuffix("5h") { length = 18_000 } else if meter.name.hasSuffix("每週") { length = 604_800 } else { return nil }
-        let elapsed = length - reset.timeIntervalSince(now)
-        guard elapsed >= length * 0.05 else { return nil }
+        guard let length = meter.length, let fraction = meter.elapsedFraction(at: now), fraction >= 0.05, meter.usedPercent > 0 else { return nil }
+        let elapsed = length * fraction
         projectedPercent = meter.usedPercent * length / elapsed
         if projectedPercent > 100, meter.usedPercent < 100 {
             runsOutAt = now + elapsed * (100 - meter.usedPercent) / meter.usedPercent

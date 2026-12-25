@@ -68,6 +68,7 @@ public actor AccountStore {
             add(item.provider, item.identity, item.organization, item.organizationID, item.plan, item.origin, item.id) {
                 $0.items.append(item)
                 if item.isPrimary { $0.account.isPrimary = true }
+                $0.account.seat = $0.account.seat ?? item.seat
                 $0.account.loginUpdatedAt = [$0.account.loginUpdatedAt, item.modified].compactMap(\.self).max()
                 // 對不到資料夾不代表沒在用，還要很久沒更新才算。
                 $0.account.isUnused = item.isOrphan && now.timeIntervalSince(item.modified ?? .distantPast) > 30 * 86_400

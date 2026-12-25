@@ -3,7 +3,6 @@ import UsageCore
 
 struct MenuPanel: View {
     @Environment(UsageModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         TimelineView(.everyMinute) { context in
@@ -13,6 +12,10 @@ struct MenuPanel: View {
                 let block = model.snapshot.currentBlock(at: context.date, account: active?.id)
                 if meter != nil || block != nil {
                     ActiveSection(title: active.map(model.title) ?? "Claude Code", meter: meter, block: block, now: context.date)
+                    if let active, let other = model.accounts.alternative(to: active, at: context.date) {
+                        Label("\(model.title(of: other.account)) 剩 \(Int(other.remaining.rounded()))%", systemImage: "arrow.turn.down.right")
+                            .font(.callout).monospacedDigit().lineLimit(1).truncationMode(.middle)
+                    }
                     Divider()
                 }
                 ForEach(quotas) { QuotaSection(quota: $0, hidden: meter != nil && $0.tool == "claude" ? "5h" : nil, now: context.date) }
@@ -30,8 +33,8 @@ struct MenuPanel: View {
     private var footer: some View {
         HStack {
             Button("開啟統計視窗") {
-                openWindow(id: "stats")
-                NSApp.activate()
+                model.closeFloatingPanel()
+                NotificationCenter.default.post(name: AppDelegate.reopened, object: nil)
             }
             Spacer()
             if model.isLoading {
@@ -40,7 +43,10 @@ struct MenuPanel: View {
             } else if let error = model.error {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).help(error)
             }
-            SettingsLink { Label("設定", systemImage: "gearshape") }
+            Button("設定", systemImage: "gearshape") {
+                model.closeFloatingPanel()
+                NotificationCenter.default.post(name: AppDelegate.openSettings, object: nil)
+            }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("設定")
             Button("結束", systemImage: "power") { NSApp.terminate(nil) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("結束")
@@ -153,7 +159,7 @@ private struct QuotaSection: View {
                 ForEach(quota.windows.filter { $0.name != hidden }) { window in
                     GridRow {
                         Text(window.name).frame(width: 104, alignment: .leading)
-                        ProgressView(value: min(100, window.usedPercent), total: 100).tint(Palette.tool(quota.tool))
+                        PaceBar(meter: window, tint: Palette.tool(quota.tool), now: now)
                         Text("\(Int(window.usedPercent.rounded()))%").frame(width: 40, alignment: .trailing)
                         Label(window.resetsAt.map { shortDuration($0.timeIntervalSince(now)) } ?? "—", systemImage: "arrow.counterclockwise")
                             .labelStyle(.titleAndIcon).font(.caption).foregroundStyle(.secondary)

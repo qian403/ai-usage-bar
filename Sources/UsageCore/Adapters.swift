@@ -150,6 +150,19 @@ struct Codex: ToolAdapter {
     }
 }
 
+extension OpenCode {
+    /// 每小時的 token 數，直接問資料庫。
+    static func hourly(since hour: Int) -> [Int: Int] {
+        let sum = ["input", "output", "reasoning", "cache.read", "cache.write"].map { "coalesce(json_extract(data,'$.tokens.\($0)'),0)" }.joined(separator: "+")
+        let path = expand("~/.local/share/opencode/opencode.db")
+        for (table, filter) in [("session_message", "type in ('assistant','compaction')"), ("message", "json_extract(data,'$.role')='assistant'")] {
+            let rows = sqliteRows(path, "select time_created/3600000, sum(\(sum)) from \(table) where time_created >= \(hour * 3_600_000) and \(filter) group by 1")
+            if !rows.isEmpty { return rows.reduce(into: [:]) { if let hour = Int($1[0]), let tokens = Int($1[1]), tokens > 0 { $0[hour] = tokens } } }
+        }
+        return [:]
+    }
+}
+
 struct OpenCode: ToolAdapter {
     let id = "opencode", name = "OpenCode", homes = ["~/.local/share/opencode"], watched = ["~/.local/share/opencode"]
     func projects(for sessions: Set<String>) -> [String: String] {

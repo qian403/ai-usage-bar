@@ -73,7 +73,7 @@ struct StatsView: View {
 
     @ViewBuilder private var content: some View {
         switch page {
-        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope)
+        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope, tool: tool, bounds: bounds)
         case .models: BreakdownPage(items: rows.byModel(), title: "模型")
         case .projects: BreakdownPage(items: hidingNames(rows.byProject()), title: "專案")
         case .sessions: SummaryTable(items: rows.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: "工作階段", isSession: true)
@@ -132,7 +132,12 @@ private struct UsagePage: View {
     let rows: [UsageRow]
     let lifetime: [UsageRow]
     let scope: String
+    let tool: String?
+    let bounds: (String, String)
+    @Environment(UsageModel.self) private var model
     @State private var period: Period = .day
+    @State private var showsHours = false
+    @State private var account: String?
     @State private var metric: Metric = .cost
     @State private var hovered: Date?
 
@@ -159,16 +164,52 @@ private struct UsagePage: View {
             }
             Divider()
             HStack {
-                Picker("指標", selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.rawValue) } }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                if showsHours { accountPicker }
+                else {
+                    Picker("指標", selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.rawValue) } }
+                        .pickerStyle(.segmented).labelsHidden().fixedSize()
+                }
                 Spacer()
-                Picker("期間", selection: $period) { Text("日").tag(Period.day); Text("週").tag(Period.week); Text("月").tag(Period.month) }
-                    .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Picker("期間", selection: Binding(get: { showsHours ? nil : period }, set: { new in
+                    showsHours = new == nil
+                    if let new { period = new }
+                })) {
+                    Text("日").tag(Period?.some(.day)); Text("週").tag(Period?.some(.week)); Text("月").tag(Period?.some(.month))
+                    Text("時段").tag(Period?.none)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
-            chart(table).frame(minHeight: 190, maxHeight: 230)
-            SummaryTable(items: table, title: "日期", order: [KeyPathComparator(\.id, order: .reverse)])
+            if showsHours { heatmap }
+            else {
+                chart(table).frame(minHeight: 190, maxHeight: 230)
+                SummaryTable(items: table, title: "日期", order: [KeyPathComparator(\.id, order: .reverse)])
+            }
         }
         .padding([.horizontal, .top], 20)
+    }
+
+    /// 只有 Claude 分得出帳號，而且要有兩個以上才需要選。
+    @ViewBuilder private var accountPicker: some View {
+        let ids = Set(model.hours.compactMap(\.account)).sorted()
+        if ids.count > 1, tool == nil || tool == "claude" {
+            Picker("帳號", selection: $account) {
+                Text("全部帳號").tag(String?.none)
+                Divider()
+                ForEach(ids, id: \.self) { Text(model.accountTitle($0)).tag(Optional($0)) }
+            }
+            .labelsHidden().fixedSize()
+        }
+    }
+
+    private var heatmap: some View {
+        Group {
+            if model.hours.isEmpty { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
+            else {
+                Heatmap(grid: model.hours.heatmap(tool: tool, account: tool == nil || tool == "claude" ? account : nil, from: bounds.0, through: bounds.1))
+                Spacer(minLength: 0)
+            }
+        }
+        .task { await model.loadHours() }
     }
 
     private func figure(_ label: String, _ total: Summary, size: CGFloat, alignment: HorizontalAlignment = .leading) -> some View {

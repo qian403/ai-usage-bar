@@ -15,6 +15,14 @@ open "build/AI Usage Bar.app"
 
 測試：`swift test`
 
+## 終端機狀態列
+
+app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/status.json`（沒有憑證；開啟「隱藏個人資訊」時也沒有 email）。內附的 `aiusage` 印出一行，例如 `hi@ 5h 42%・週 51%`；加 `--all` 列出全部帳號。讀數超過一天就不輸出。
+
+```sh
+"build/AI Usage Bar.app/Contents/Helpers/aiusage"
+```
+
 ## 資料方案
 
 內附 [ccusage](https://github.com/ccusage/ccusage) 的原生執行檔並讀它的 JSON，不自己解析：它不需要 node，支援 20 種工具，去重、fork 與計價規則也有人持續維護。
@@ -22,9 +30,14 @@ open "build/AI Usage Bar.app"
 - `ToolAdapter`（`Sources/UsageCore/Adapters.swift`）：每個工具一個，說明資料位置、session 屬於哪個專案。ccusage 不支援的 VS Code Chat 在這裡自行解析。
 - `ClaudeArchive`：Claude Code 紀錄的精簡副本，只有用量欄位。Claude Code 會把同一則回應寫進多個 session 檔，直接用 ccusage 會重複計算；副本統一了 id 才交給 ccusage，所以有些日子會比 `ccusage daily` 低。副本也保留已被刪除的 session 的用量。
 - `ClaudeAttribution`：5 小時區間依帳號分開計算。設定資料夾分不出帳號（多個資料夾可能共用同一份紀錄），所以看每一則回應的證據：先看 magpie 閘道的請求紀錄（有安裝才讀），再看 Claude Code 自己寫的帳號 UUID；這台 Mac 只登入過一個帳號時歸給它；都沒有就標「無法歸屬」。
+- 每小時用量：用 24 個固定時區各跑一次 ccusage 日報，相減得到，去重規則因此和其他畫面相同。OpenCode 資料庫太大，直接查詢後按當天總量縮放。
+- 工作階段消耗異常：這個小時的費用超過最近 14 天同一工具「每個工作階段每小時」第 95 百分位的兩倍，而且至少 $1；樣本不到 50 筆不判斷。
+- 額度歷史：`quota-history.jsonl`，只在數值改變時寫入，保留 180 天、最多 5 萬筆。
 - `UsageStore`：以「天、工具、session、模型」為單位快取。更新時只重讀最近一天。
 - Claude 桌面版的本機工作階段（`audit.jsonl`）也自行解析，沒有費用資料。
 - 更新由 FSEvents 觸發，最多每 60 秒一次。
+
+方案月費內建公開價格，2026-12-25 查證自 [Claude](https://claude.com/pricing) 與 [ChatGPT](https://learn.chatgpt.com/docs/pricing)：Claude Pro $20、Max $100、Ultra $200、Team $25 或 $125（依席位）；ChatGPT Go $8、Plus $20、Business $25。都是美元、月繳、未稅。ChatGPT Pro 有三級價格、無法從登入資料分辨，所以不帶預設值。在帳號上按右鍵可以改月費。
 
 費用是用公開 API 價格換算的估計值，不是訂閱帳單。`+` 表示有模型查不到公開價格，`—` 表示完全沒有價格。
 

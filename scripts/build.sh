@@ -25,10 +25,10 @@ trap 'rm -rf "$stage"' EXIT
 app="$stage/AI Usage Bar.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp .build/release/AIUsageBar "$app/Contents/MacOS/"
-cp "$vendor/package/bin/ccusage" "$app/Contents/Helpers/"
+cp "$vendor/package/bin/ccusage" .build/release/aiusage "$app/Contents/Helpers/"
 cp "$vendor/package/LICENSE" "$app/Contents/Resources/ccusage-LICENSE.txt"
 cp Resources/Info.plist "$app/Contents/"
-codesign --force --sign "${SIGN_IDENTITY:--}" "$app/Contents/Helpers/ccusage"
+codesign --force --sign "${SIGN_IDENTITY:--}" "$app/Contents/Helpers/"*
 codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
 mkdir -p build
 rm -rf "build/AI Usage Bar.app"

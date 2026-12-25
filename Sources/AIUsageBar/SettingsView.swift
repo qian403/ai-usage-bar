@@ -8,12 +8,28 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var model = model
         Form {
-            Toggle("登入時啟動", isOn: Binding(get: { launchesAtLogin }, set: { isOn in
-                try? isOn ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
-                launchesAtLogin = SMAppService.mainApp.status == .enabled
-            }))
-            Toggle("額度達 80%、95% 與重置時通知", isOn: Binding(get: { model.isNotifying }, set: { isOn in Task { await model.setNotifying(isOn) } }))
-            Toggle("隱藏個人資訊", isOn: $model.isPrivate)
+            Section {
+                Toggle("登入時啟動", isOn: Binding(get: { launchesAtLogin }, set: { isOn in
+                    try? isOn ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+                    launchesAtLogin = SMAppService.mainApp.status == .enabled
+                }))
+                Toggle("隱藏個人資訊", isOn: $model.isPrivate)
+            }
+            Section("通知") {
+                Toggle("額度達 80%、95% 與重置", isOn: Binding(get: { model.isNotifying }, set: { isOn in Task { await model.setNotifying(isOn) } }))
+                Toggle("工作階段消耗異常", isOn: Binding(get: { model.isWatchingSpikes }, set: { isOn in Task { await model.setWatchingSpikes(isOn) } }))
+            }
+            Section {
+                Toggle("快捷鍵", isOn: $model.hasShortcut)
+                if model.hasShortcut {
+                    LabeledContent("打開面板") {
+                        HStack {
+                            if model.isShortcutTaken { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help("已被其他 app 使用") }
+                            ShortcutField(shortcut: $model.shortcut)
+                        }
+                    }
+                }
+            }
         }
         .formStyle(.grouped)
         .frame(width: 380)

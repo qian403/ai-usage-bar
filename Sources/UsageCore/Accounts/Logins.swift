@@ -92,6 +92,7 @@ struct ClaudeProfile: Equatable, Sendable {
     var organization: String?
     var organizationID: String?
     var plan: String?
+    var seat: String?
     var accountID: String?
     /// 組織名稱原文，用來和其他工具的紀錄對應。
     var fullOrganization: String?
@@ -104,6 +105,7 @@ struct ClaudeProfile: Equatable, Sendable {
         guard let config, let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
               let account = json["oauthAccount"] as? [String: Any] else { return }
         accountID = account["accountUuid"] as? String
+        seat = account["seatTier"] as? String
         fullOrganization = account["organizationName"] as? String
         knownAccountIDs = (json["knownAccounts"] as? [String: Any]).map { Array($0.keys) } ?? []
         email = account["emailAddress"] as? String
@@ -145,6 +147,7 @@ struct KeychainLogin: Sendable, Hashable {
     var organization: String?
     var organizationID: String?
     var plan: String?
+    var seat: String?
     var modified: Date?
     /// 對不到任何現存的設定資料夾。
     var isOrphan = false
@@ -170,7 +173,7 @@ struct KeychainLogin: Sendable, Hashable {
                 let suffix = String(item.service.dropFirst(prefix.count + 1)), profile = profiles[suffix]
                 return KeychainLogin(provider: .claude, service: item.service, account: item.account,
                                      origin: profile?.origin ?? "Claude Code（\(suffix)）", identity: profile?.email,
-                                     organization: profile?.organization, organizationID: profile?.organizationID, plan: profile?.plan,
+                                     organization: profile?.organization, organizationID: profile?.organizationID, plan: profile?.plan, seat: profile?.seat,
                                      modified: item.modified, isOrphan: profile == nil)
             }
             // gh 會存兩份相同的，一份沒有帳號名稱。

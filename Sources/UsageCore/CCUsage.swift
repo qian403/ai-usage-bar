@@ -6,12 +6,12 @@ struct CCUsage: Sendable {
     let config: URL
     let claudeRoot: URL
 
-    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil) async throws -> Data {
+    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil, zone: String? = nil, openCode: Bool = true) async throws -> Data {
         // LOG_LEVEL=0 時 stderr 只有一行錯誤，不會塞滿 pipe。
-        try await runTool(binary, arguments + ["--json", "--offline", "--timezone", TimeZone.current.identifier, "--config", config.path],
+        try await runTool(binary, arguments + ["--json", "--offline", "--timezone", zone ?? TimeZone.current.identifier, "--config", config.path],
                           environment: ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
                                         "CLAUDE_CONFIG_DIR": (claudeRoot ?? self.claudeRoot).path,
-                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"],
+                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"].merging(openCode ? [:] : ["OPENCODE_DATA_DIR": "/var/empty"]) { $1 },
                           background: background)
     }
 
@@ -30,6 +30,26 @@ struct CCUsage: Sendable {
             return block
         }
     }
+
+    /// 每個工具從各整點起算 24 小時的 token 數。OpenCode 的資料庫太大，另外處理。
+    func dayTotals(offset: Int, since: String?) async throws -> [(tool: String, hour: Int, tokens: Int)] {
+        struct Report: Decodable {
+            struct Agent: Decodable { let agent: String; let totalTokens: Int }
+            struct Row: Decodable { let period: String; let agents: [Agent] }
+            let daily: [Row]
+        }
+        let data = try await run(["daily", "--by-agent"] + (since.map { ["--since", $0] } ?? []), zone: HourMath.zone(offset), openCode: false)
+        return try JSONDecoder().decode(Report.self, from: data).daily.flatMap { row in
+            row.agents.map { ($0.agent, HourMath.hour(day: row.period, offset: offset), $0.totalTokens) }
+        }
+    }
+    /// 某個整點之後，每個工作階段的費用。
+    func sessionCosts(since hour: Int) async throws -> [SessionKey: Double] {
+        let (zone, day) = HourMath.midnight(at: hour)
+        let rows = try Self.decodeSessions(await run(["session", "--since", day], zone: zone), day: day)
+        return rows.reduce(into: [:]) { $0[SessionKey(tool: $1.tool, session: $1.session), default: 0] += $1.cost ?? 0 }
+    }
+    struct SessionKey: Hashable { var tool, session: String }
 
     // MARK: 解碼
 

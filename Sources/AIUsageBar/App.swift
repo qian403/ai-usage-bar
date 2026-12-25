@@ -11,7 +11,7 @@ struct AIUsageBarApp: App {
         MenuBarExtra {
             MenuPanel().environment(model).environment(\.locale, .taiwan)
         } label: {
-            MenuLabel(title: model.menuTitle)
+            MenuLabel(title: model.menuTitle).onAppear { model.registerShortcut() }
         }
         .menuBarExtraStyle(.window)
 
@@ -30,6 +30,8 @@ struct AIUsageBarApp: App {
 /// 圖示可能被 macOS 收進選單列的溢出區，所以再開一次 app 就直接打開統計視窗。
 final class AppDelegate: NSObject, NSApplicationDelegate {
     static let reopened = Notification.Name("reopened")
+    /// 浮動面板不在 SwiftUI 的 scene 裡，開視窗都轉由選單列圖示代勞。
+    static let openSettings = Notification.Name("openSettings")
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { NotificationCenter.default.post(name: Self.reopened, object: nil) }
         return true
@@ -38,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct MenuLabel: View {
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
     let title: String
     var body: some View {
         HStack {
@@ -46,6 +49,10 @@ private struct MenuLabel: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.reopened)) { _ in
             openWindow(id: "stats")
+            NSApp.activate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.openSettings)) { _ in
+            openSettings()
             NSApp.activate()
         }
     }
@@ -62,6 +69,18 @@ final class UsageModel {
     /// 自訂的帳號名稱，以 `Account.id` 為鍵。
     private(set) var accountNames = UserDefaults.standard.dictionary(forKey: "accountNames") as? [String: String] ?? [:]
     var isPrivate = UserDefaults.standard.bool(forKey: "isPrivate") { didSet { UserDefaults.standard.set(isPrivate, forKey: "isPrivate") } }
+    /// 使用者改過的月費，以 `Account.id` 為鍵。
+    private(set) var fees = UserDefaults.standard.dictionary(forKey: "fees") as? [String: Double] ?? [:]
+    private(set) var history = QuotaHistory(file: .applicationSupportDirectory.appending(path: "AIUsageBar/quota-history.jsonl"))
+    private(set) var hours: [HourBucket] = []
+    private(set) var isLoadingHours = false
+    private(set) var isWatchingSpikes = UserDefaults.standard.bool(forKey: "isWatchingSpikes")
+    var hasShortcut = UserDefaults.standard.object(forKey: "hasShortcut") as? Bool ?? true { didSet { registerShortcut() } }
+    var shortcut = UserDefaults.standard.data(forKey: "shortcut").flatMap { try? JSONDecoder().decode(Shortcut.self, from: $0) } ?? .standard {
+        didSet { registerShortcut() }
+    }
+    /// 組合被其他 app 佔用。
+    private(set) var isShortcutTaken = false
     private(set) var isNotifying = UserDefaults.standard.bool(forKey: "isNotifying")
     private(set) var isLoading = false
     private(set) var progress: Double?
@@ -77,6 +96,11 @@ final class UsageModel {
     @ObservationIgnored private var rawAccounts: [Account] = []
     @ObservationIgnored private var alerts = UserDefaults.standard.data(forKey: "quotaAlerts")
         .flatMap { try? JSONDecoder().decode(QuotaAlerts.self, from: $0) } ?? QuotaAlerts()
+    @ObservationIgnored private var status: Status?
+    @ObservationIgnored private var hoursReadAt = Date.distantPast
+    @ObservationIgnored private var warnedSessions = UserDefaults.standard.stringArray(forKey: "warnedSessions") ?? []
+    @ObservationIgnored private let hotKey = HotKey()
+    @ObservationIgnored private let floatingPanel = FloatingPanel()
     @ObservationIgnored private var scheduled: Task<Void, Never>?
     private let interval: TimeInterval = 60
 
@@ -113,10 +137,50 @@ final class UsageModel {
         if filled != accounts { accounts = filled }
         let title = title(at: now)
         if title != menuTitle { menuTitle = title }
+        history.record(accounts)
         notify(at: now)
+        writeStatus(at: now)
     }
 
+    private func writeStatus(at now: Date) {
+        guard !accounts.isEmpty else { return }
+        let active = activeClaude?.id
+        let new = Status(accounts: accounts, titles: Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, title(of: $0)) }), active: active,
+                         block: snapshot.currentBlock(at: now, account: active))
+        guard new != status, (try? new.write()) != nil else { return }
+        status = new
+    }
+
+    func loadHours() async {
+        guard !isLoadingHours, Date().timeIntervalSince(hoursReadAt) > 3600 else { return }
+        isLoadingHours = true
+        if let new = try? await store.hours() { (hours, hoursReadAt) = (new, Date()) }
+        isLoadingHours = false
+    }
+
+    // MARK: 快捷鍵
+
+    func registerShortcut() {
+        UserDefaults.standard.set(hasShortcut, forKey: "hasShortcut")
+        UserDefaults.standard.set(try? JSONEncoder().encode(shortcut), forKey: "shortcut")
+        isShortcutTaken = !hotKey.register(hasShortcut ? shortcut : nil) { [weak self] in
+            guard let self else { return }
+            floatingPanel.toggle(MenuPanel().environment(self).environment(\.locale, .taiwan))
+        }
+    }
+    func closeFloatingPanel() { floatingPanel.close() }
+
     // MARK: 帳號
+
+    func fee(of account: Account) -> Double? { fees[account.id] ?? PlanPrice.monthly(account) }
+    /// nil 會回到方案的公開價格。
+    func setFee(_ fee: Double?, of account: Account) {
+        fees[account.id] = fee
+        UserDefaults.standard.set(fees, forKey: "fees")
+    }
+    func worth(of account: Account, at now: Date) -> Worth? {
+        Worth(cost: snapshot.monthCost(of: account, at: now), fee: fee(of: account), dayOfMonth: Calendar.current.component(.day, from: now))
+    }
 
     func title(of account: Account) -> String { accounts.title(of: account, names: accountNames, isPrivate: isPrivate) }
 
@@ -145,8 +209,36 @@ final class UsageModel {
 
     // MARK: 通知
 
+    private func isAllowedToNotify() async -> Bool {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+    }
+    private func send(_ title: String, _ body: String) {
+        let content = UNMutableNotificationContent()
+        (content.title, content.body) = (title, body)
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+    }
+
+    func setWatchingSpikes(_ isOn: Bool) async {
+        isWatchingSpikes = isOn ? await isAllowedToNotify() : false
+        UserDefaults.standard.set(isWatchingSpikes, forKey: "isWatchingSpikes")
+        await checkSpikes()
+    }
+
+    /// 每個工作階段只提醒一次。
+    private func checkSpikes() async {
+        guard isWatchingSpikes, let spikes = try? await store.spikes() else { return }
+        for spike in spikes where !warnedSessions.contains(spike.tool + "/" + spike.session) {
+            warnedSessions.append(spike.tool + "/" + spike.session)
+            let project = isPrivate ? nil : spike.project.map { ($0 as NSString).lastPathComponent }
+            send([project, toolName(spike.tool)].compactMap(\.self).joined(separator: " · "),
+                 "工作階段 \(spike.session.suffix(8)) 這小時已用 \(spike.cost.money)，平常約 \(spike.typical.money)")
+        }
+        warnedSessions = warnedSessions.suffix(500)
+        UserDefaults.standard.set(warnedSessions, forKey: "warnedSessions")
+    }
+
     func setNotifying(_ isOn: Bool) async {
-        isNotifying = isOn ? (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false : false
+        isNotifying = isOn ? await isAllowedToNotify() : false
         UserDefaults.standard.set(isNotifying, forKey: "isNotifying")
         updateQuotas()
     }
@@ -155,14 +247,11 @@ final class UsageModel {
         guard isNotifying else { return }
         let before = alerts
         for alert in alerts.check(accounts, at: now) {
-            let content = UNMutableNotificationContent()
-            content.title = title(of: alert.account)
             let name = "\(alert.account.provider.name) \(alert.meter.name)"
             switch alert.kind {
-            case .reached: content.body = "\(name) 已用 \(Int(alert.meter.usedPercent.rounded()))%" + (alert.meter.resetsAt.map { "，\($0.countdown) 後重置" } ?? "")
-            case .reset: content.body = "\(name) 已重置"
+            case .reached: send(title(of: alert.account), "\(name) 已用 \(Int(alert.meter.usedPercent.rounded()))%" + (alert.meter.resetsAt.map { "，\($0.countdown) 後重置" } ?? ""))
+            case .reset: send(title(of: alert.account), "\(name) 已重置")
             }
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
         }
         if alerts != before { UserDefaults.standard.set(try? JSONEncoder().encode(alerts), forKey: "quotaAlerts") }
     }
@@ -218,6 +307,7 @@ final class UsageModel {
             }
             revision += 1
             error = nil
+            Task { await checkSpikes() }
         } catch {
             self.error = error.localizedDescription
         }

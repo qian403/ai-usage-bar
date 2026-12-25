@@ -67,6 +67,8 @@ public struct Account: Identifiable, Hashable, Sendable {
     public var organization: String?
     var organizationID: String?
     public var plan: String?
+    /// 團隊方案的席位等級，價格不同。
+    var seat: String?
     public var meters: [Meter] = []
     public var credits: String?
     /// 登入所在的工具，可能不只一個。
@@ -127,6 +129,23 @@ public extension [Account] {
         }
         let isShared = peers.filter { $0.identity?.lowercased() == identity.lowercased() }.count > 1
         return isShared ? "\(identity) · \(account.organization ?? "個人")" : identity
+    }
+}
+
+public extension [Account] {
+    /// 目前帳號的 5h 用到 80% 或每週用到 90% 時，同一家剩餘額度最多的帳號。
+    func alternative(to current: Account, at now: Date) -> (account: Account, remaining: Double)? {
+        func remaining(_ account: Account) -> Double? {
+            guard let updated = account.updatedAt, now.timeIntervalSince(updated) < 21_600 || account.id == current.id else { return nil }
+            // 5h 和每週都要有餘裕才用得了，所以看比較緊的那個。
+            let used = account.meters.filter { ["5h", "每週"].contains($0.name) && $0.isValid(at: now) }.map(\.usedPercent)
+            return used.max().map { 100 - $0 }
+        }
+        let isTight = current.meters.contains { $0.isValid(at: now) && ($0.name == "5h" && $0.usedPercent >= 80 || $0.name == "每週" && $0.usedPercent >= 90) }
+        guard isTight, let own = remaining(current) else { return nil }
+        let best = filter { $0.provider == current.provider && $0.id != current.id }
+            .compactMap { account in remaining(account).map { (account: account, remaining: $0) } }.max { $0.remaining < $1.remaining }
+        return best.flatMap { $0.remaining > own + 10 ? $0 : nil }
     }
 }
 

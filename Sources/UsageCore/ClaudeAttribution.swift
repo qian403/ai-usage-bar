@@ -96,6 +96,30 @@ struct RouteLog {
 struct ClaudeSplit {
     struct Part { var account: String?; var root: URL; var lastActivity: Date }
 
+    /// 每個帳號每小時的 token 數。同一則回應可能寫在好幾處，只算最大的那次。
+    static func hours(from projects: URL, since hour: Int, attribution: ClaudeAttribution) -> [HourBucket] {
+        struct Key: Hashable { var hour: Int; var account: String? }
+        var replies: [String: (Key, Int)] = [:]
+        for case let relative as String in FileManager.default.enumerator(atPath: projects.path)?.allObjects ?? [] where relative.hasSuffix(".jsonl") {
+            let source = projects.appending(path: relative)
+            guard modified(source).timeIntervalSince1970 >= Double(hour) * 3600, let data = try? Data(contentsOf: source) else { continue }
+            for line in data.split(separator: UInt8(ascii: "\n")) { autoreleasepool {
+                guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let message = json["message"] as? [String: Any],
+                      let id = message["id"] as? String, let usage = message["usage"] as? [String: Any],
+                      let time = (json["timestamp"] as? String).flatMap(parseISO) else { return }
+                let at = Int(time.timeIntervalSince1970 / 3600)
+                guard at >= hour else { return }
+                let tokens = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].reduce(0) { $0 + (usage[$1] as? Int ?? 0) }
+                if let old = replies[id], old.1 >= tokens { return }
+                var account: String?
+                if case .account(let key) = attribution.owner(id: id, recorded: json["account"] as? String) { account = key }
+                replies[id] = (Key(hour: at, account: account), tokens)
+            } }
+        }
+        return replies.values.reduce(into: [Key: Int]()) { $0[$1.0, default: 0] += $1.1 }
+            .map { HourBucket(hour: $0.key.hour, tool: "claude", account: $0.key.account, tokens: $0.value) }
+    }
+
     /// `since` 之前就沒再更新的檔案不處理。
     static func write(from projects: URL, to directory: URL, since: Date?, attribution: ClaudeAttribution) throws -> [Part] {
         let manager = FileManager.default

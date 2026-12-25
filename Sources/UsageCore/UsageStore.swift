@@ -14,6 +14,8 @@ public struct Snapshot: Codable, Sendable {
 
     /// 各 Claude 帳號最近一次回應的時間。
     public internal(set) var claudeActivity: [String: Date]? = [:]
+    /// Codex 工作階段屬於哪個 ChatGPT 帳號，來自 Codex 自己的紀錄。
+    var codexOwners: [String: String]? = [:]
     /// 區間已依帳號分開；舊快取沒有這個值，要整份重算。
     var blocksPerAccount: Bool?
 
@@ -96,6 +98,8 @@ public actor UsageStore {
         try await readBlocks(all: rebuild || !priced.isEmpty || snapshot.blocksPerAccount != true)
         readRecords(all: rebuild)
         snapshot.codexLimits = CodexLimits.latest()
+        snapshot.codexOwners = sqliteRows(expand("~/.codex/state_5.sqlite"), "select rollout_path, creator_account_id from threads where creator_account_id is not null")
+            .reduce(into: [:]) { $0[Codex.stem($1[0])] = $1[1] }
         (snapshot.engine, snapshot.timeZone, snapshot.lastDay) = (Self.engineVersion, TimeZone.current.identifier, today)
         try JSONEncoder().encode(snapshot).write(to: cacheURL, options: .atomic)
         return snapshot
@@ -129,10 +133,7 @@ public actor UsageStore {
     private func readBlocks(all: Bool) async throws {
         // 多讀幾天再只取最近兩天，區間的起點才不會因為前文被截掉而改變。
         let now = Date(), day: TimeInterval = 86_400
-        var log = routes
-        let routed = try await log.update()
-        routes = log
-        let attribution = ClaudeAttribution(profiles: Array(ClaudeProfile.all().values), routed: routed)
+        let attribution = try await attribution()
         let parts = try ClaudeSplit.write(from: archive.projects, to: directory.appending(path: "claude-accounts"),
                                           since: all ? nil : now - 8 * day, attribution: attribution)
         var blocks: [Block] = []
@@ -140,6 +141,84 @@ public actor UsageStore {
         snapshot.merge(blocks: blocks, since: all ? nil : now - 2 * day)
         if all { snapshot.blocksPerAccount = true }
         for part in parts { if let account = part.account { snapshot.claudeActivity = (snapshot.claudeActivity ?? [:]).merging([account: part.lastActivity]) { max($0, $1) } } }
+    }
+
+    private func attribution() async throws -> ClaudeAttribution {
+        var log = routes
+        let routed = try await log.update()
+        routes = log
+        return ClaudeAttribution(profiles: Array(ClaudeProfile.all().values), routed: routed)
+    }
+
+    // MARK: 時段
+
+    private struct Hours: Codable { var through: Int; var buckets: [HourBucket] }
+
+    /// 每小時的用量。第一次讀全部歷史，之後只補最近兩天。
+    public func hours() async throws -> [HourBucket] {
+        let file = directory.appending(path: "hours.json"), now = Int(Date().timeIntervalSince1970 / 3600)
+        let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Hours.self, from: $0) }
+        // 多往前讀一天，結果才不受各時區起點不同的影響。
+        let start = saved.map { $0.through - 24 } ?? 0
+        let since = saved == nil ? nil : Day.key(Date(timeIntervalSince1970: Double(start - 48) * 3600), TimeZone(identifier: "UTC")!)
+        let engine = engine
+        var totals: [String: [Int: Int]] = [:]
+        try await withThrowingTaskGroup(of: [(tool: String, hour: Int, tokens: Int)].self) { group in
+            var pending = HourMath.offsets.makeIterator()
+            func next() { if let offset = pending.next() { group.addTask { try await engine.dayTotals(offset: offset, since: since) } } }
+            for _ in 0..<4 { next() }
+            while let rows = try await group.next() {
+                for row in rows { totals[row.tool, default: [:]][row.hour] = row.tokens }
+                next()
+            }
+        }
+        var fresh: [HourBucket] = totals.filter { $0.key != "claude" }.flatMap { tool, starting in
+            HourMath.hourly(starting, through: now).map { HourBucket(hour: $0.key, tool: tool, tokens: $0.value) }
+        }
+        fresh += ClaudeSplit.hours(from: archive.projects, since: start, attribution: try await attribution())
+        // 資料庫裡 fork 出來的工作階段含有複製的歷史，所以按當天的實際總量縮放。
+        let byDay = Dictionary(snapshot.rows.filter { $0.tool == "opencode" }.map { ($0.day, $0.tokens.total) }) { $0 + $1 }
+        for (day, hours) in Dictionary(grouping: OpenCode.hourly(since: start), by: { Day.key(Date(timeIntervalSince1970: Double($0.key) * 3600)) }) {
+            let raw = hours.reduce(0) { $0 + $1.value }
+            guard let total = byDay[day], raw > 0 else { continue }
+            fresh += hours.map { HourBucket(hour: $0.key, tool: "opencode", tokens: Int(Double($0.value) * Double(total) / Double(raw))) }
+        }
+        let buckets = (saved?.buckets ?? []).filter { $0.hour < start } + fresh.filter { $0.hour >= start }
+        try JSONEncoder().encode(Hours(through: now, buckets: buckets)).write(to: file, options: .atomic)
+        return buckets
+    }
+
+    // MARK: 異常消耗
+
+    /// 這個小時消耗異常的工作階段。第一次要建立基準，約需十幾秒。
+    public func spikes() async throws -> [Spike] {
+        let file = directory.appending(path: "spike-baseline.json"), now = Int(Date().timeIntervalSince1970 / 3600)
+        var baseline = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(SpikeBaseline.self, from: $0) } ?? SpikeBaseline()
+        let first = max(baseline.through ?? 0, now - SpikeBaseline.days * 24)
+        let engine = engine
+        var costs: [Int: [CCUsage.SessionKey: Double]] = [:]
+        try await withThrowingTaskGroup(of: (Int, [CCUsage.SessionKey: Double]).self) { group in
+            var pending = (first...now).makeIterator()
+            func next() { if let hour = pending.next() { group.addTask { (hour, try await engine.sessionCosts(since: hour)) } } }
+            for _ in 0..<4 { next() }
+            while let (hour, sessions) = try await group.next() { costs[hour] = sessions; next() }
+        }
+        if first < now {
+            for hour in first..<now {
+                for (key, total) in costs[hour] ?? [:] {
+                    let cost = total - (costs[hour + 1]?[key] ?? 0)
+                    if cost > 0.005 { baseline.samples.append(.init(hour: hour, tool: key.tool, cost: cost)) }
+                }
+            }
+            baseline.through = now
+            baseline.prune(before: now - SpikeBaseline.days * 24)
+            try JSONEncoder().encode(baseline).write(to: file, options: .atomic)
+        }
+        return (costs[now] ?? [:]).compactMap { key, cost in
+            guard let limit = baseline.limit(for: key.tool), cost > limit.threshold else { return nil }
+            return Spike(tool: key.tool, session: key.session, project: snapshot.rows.first { $0.tool == key.tool && $0.session == key.session }?.project,
+                         cost: cost, typical: limit.typical)
+        }
     }
 
     private func readRecords(all: Bool) {
