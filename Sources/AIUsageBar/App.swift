@@ -93,6 +93,8 @@ final class UsageModel {
     }
     /// 統計視窗目前的頁面。
     var page = Page.overview
+    /// 面板或視窗看得到。看不到時畫面不隨時間重算。
+    private(set) var isVisible = false
     private var loadingAccounts = 0
     /// 正在等系統授權視窗的帳號。
     private(set) var authorizing: Set<String> = []
@@ -157,18 +159,27 @@ final class UsageModel {
     @ObservationIgnored private var warnedSessions = UserDefaults.standard.stringArray(forKey: "warnedSessions") ?? []
     @ObservationIgnored private let hotKey = HotKey()
     @ObservationIgnored private let floatingPanel = FloatingPanel()
-    @ObservationIgnored private var scheduled: Task<Void, Never>?
-    private let interval: TimeInterval = 60
+    @ObservationIgnored private var presence: Presence!
+    @ObservationIgnored private var cadence = Cadence()
+    @ObservationIgnored private var schedule = Cadence.Progress()
+    @ObservationIgnored private var timer: Task<Void, Never>?
+    /// 紀錄有變動、還沒重讀的工具。
+    @ObservationIgnored private var changed: Set<String> = []
+    @ObservationIgnored private var servicesReadAt = Date.distantPast
+    /// 看不到畫面時要求的查詢，等看得到再做。
+    @ObservationIgnored private var waiting: [AccountStore.Scope] = []
+    @ObservationIgnored private var isBalanceWaiting = false
 
     init() {
         Localization.use(UserDefaults.standard.string(forKey: "language"))
         let binary = Bundle.main.bundleURL.appending(path: "Contents/Helpers/ccusage")
         store = UsageStore(binary: binary, directory: .applicationSupportDirectory.appending(path: "AIUsageBar"))
-        watcher = Watcher(paths: adapters.flatMap(\.watched)) { [weak self] in
-            Task { @MainActor in self?.schedule() }
+        watcher = Watcher(adapters) { [weak self] tools in
+            Task { @MainActor in self?.noteChange(in: tools) }
         }
+        presence = Presence { [weak self] in self?.presenceChanged() }
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.schedule() }
+            Task { @MainActor in self?.noteChange(in: Set(adapters.map(\.id))) }
         }
         Task {
             snapshot = await store.load()
@@ -177,15 +188,66 @@ final class UsageModel {
             await refresh()
         }
         if let reason = source?.unfinished() { failUpdate(reason) }
-        // 標題會隨區間重置改變，所以每分鐘看一次；檔案沒變就不重讀，網路查詢另有 10 分鐘間隔。
-        Task { [weak self] in
-            while !Task.isCancelled {
-                await self?.refreshAccounts(.background)
-                await self?.sweepLogins()
-                await self?.refreshServices()
-                await self?.checkForUpdate()
-                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
-            }
+        plan()
+    }
+
+    // MARK: 排程
+
+    /// 排定下一次醒來。狀態改變或做完一件事就重排。
+    private func plan() {
+        timer?.cancel()
+        (cadence.isVisible, cadence.isAway, cadence.isOnBattery, cadence.isLowPower) = (presence.isVisible, presence.isAway, presence.isOnBattery, presence.isLowPower)
+        (cadence.isNotifying, cadence.isWatchingSpikes) = (isNotifying || isNotifyingLogins, isWatchingSpikes)
+        cadence.showsCost = panelQuotas(at: .now).claudeFiveHour(at: .now) == nil
+        schedule.needsScan = !changed.isEmpty && !isLoading
+        schedule.resets = quotas.flatMap(\.windows).compactMap(\.resetsAt) + accounts.flatMap(\.meters).compactMap(\.resetsAt)
+        guard let next = cadence.next(schedule) else { return }
+        let wait = max(0, next.timeIntervalSinceNow), tolerance = cadence.tolerance
+        timer = Task { [weak self] in
+            // 只取消等待，已經開始的查詢不中斷，否則會被當成連線失敗。
+            guard (try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(tolerance))) != nil else { return }
+            self?.wake()
+        }
+    }
+
+    private func wake() {
+        let now = Date()
+        if cadence.isPollDue(schedule, at: now) {
+            schedule.polledAt = now
+            Task { await poll() }
+        }
+        if cadence.isScanDue(schedule, at: now) { Task { await refresh(tools: changed) } }
+        else { plan() }
+    }
+
+    private func poll(isOpening: Bool = false) async {
+        await updateAccounts { await $0.refresh(.background, isOpening: isOpening) }
+        await sweepLogins()
+        if Date().timeIntervalSince(servicesReadAt) >= cadence.serviceInterval { await refreshServices() }
+        await checkForUpdate()
+        plan()
+    }
+
+    private func noteChange(in tools: Set<String>) {
+        let isFirst = changed.isEmpty
+        changed.formUnion(tools)
+        if isFirst { plan() }
+    }
+
+    private func presenceChanged() {
+        let isOpening = presence.isVisible && !cadence.isVisible
+        if isVisible != presence.isVisible { isVisible = presence.isVisible }
+        defer { plan() }
+        guard isOpening else { return }
+        // 打開時馬上補到最新：還在合併的檔案事件先送出，額度立刻查一次。
+        watcher?.flush()
+        schedule.polledAt = Date()
+        let scopes = waiting, isBalanceWaiting = isBalanceWaiting
+        (waiting, self.isBalanceWaiting) = ([], false)
+        Task {
+            await poll(isOpening: true)
+            for scope in scopes { await refreshAccounts(scope) }
+            if isBalanceWaiting { await refreshBalances() }
         }
     }
 
@@ -294,7 +356,10 @@ final class UsageModel {
     // MARK: 自訂服務商
 
     /// 只有帳號額度頁會顯示，所以只在那一頁開著時呼叫。
-    func refreshBalances(manual: Bool = false) async { show(await balanceStore.refresh(customProviders, manual: manual)) }
+    func refreshBalances(manual: Bool = false) async {
+        if !manual, !presence.isVisible { return isBalanceWaiting = true }
+        show(await balanceStore.refresh(customProviders, manual: manual))
+    }
     func authorize(_ provider: CustomProvider) async { show(await balanceStore.authorize(provider)) }
     func test(_ provider: CustomProvider, key: String) async -> Result<(format: CustomProvider.Format, balances: [Balance]), BalanceFailure> {
         await balanceStore.test(provider, key: key)
@@ -344,9 +409,9 @@ final class UsageModel {
 
     // MARK: 更新
 
-    /// 每小時看一次 GitHub 的 main 有沒有更新。
+    /// 看 GitHub 的 main 有沒有更新。
     private func checkForUpdate() async {
-        guard let source, update == .none, Date().timeIntervalSince(updateCheckedAt) > 3600 else { return }
+        guard let source, update == .none, Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval else { return }
         updateCheckedAt = Date()
         do { if try await source.isAvailable(), update == .none { update = .available } }
         catch { errors.add(error.localizedDescription, from: "update check") }
@@ -397,6 +462,7 @@ final class UsageModel {
     var isAwaitingServices: Bool { serviceSettings.isOn && serviceReports.isEmpty && !watchedServices.isEmpty }
 
     private func refreshServices() async {
+        servicesReadAt = Date()
         await serviceStore.refresh(watchedServices)
         await showServices()
     }
@@ -421,7 +487,7 @@ final class UsageModel {
     private func sweepLogins() async {
         guard isNotifyingLogins, Date().timeIntervalSince(sweptAt) > 3600 else { return }
         sweptAt = Date()
-        await refreshAccounts(.all)
+        await updateAccounts { await $0.refresh(.all) }
     }
 
     private func notifyLogins(at now: Date) {
@@ -495,6 +561,8 @@ final class UsageModel {
     }
 
     func refreshAccounts(_ scope: AccountStore.Scope, manual: Bool = false) async {
+        // 被遮住的頁面和收起來的面板不必查。
+        if !manual, !presence.isVisible { return waiting.contains(scope) ? () : waiting.append(scope) }
         await updateAccounts { await $0.refresh(scope, manual: manual) }
     }
     func authorizeAccount(_ id: String) async {
@@ -516,26 +584,21 @@ final class UsageModel {
         while isPaused { try? await Task.sleep(for: .milliseconds(200)) }
     }
 
-    /// 檔案變動後更新，最多每 60 秒一次。
-    private func schedule() {
-        guard scheduled == nil else { return }
-        let wait = max(0, interval - Date().timeIntervalSince(updatedAt ?? .distantPast))
-        scheduled = Task {
-            try? await Task.sleep(for: .seconds(wait), tolerance: .seconds(5))
-            scheduled = nil
-            await refresh()
-        }
-    }
-
-    func refresh(full: Bool = false) async {
+    /// `tools` 是要重讀的工具；nil 是全部。
+    func refresh(full: Bool = false, tools: Set<String>? = nil) async {
         guard !isLoading else { return }
         isLoading = true
+        // 讀取期間又有變動的，留到下一次。
+        let reading = tools ?? Set(adapters.map(\.id))
+        changed.subtract(reading)
         defer {
             (isLoading, progress, updatedAt) = (false, nil, Date())
+            schedule.scannedAt = Date()
             updateQuotas()
+            plan()
         }
         do {
-            let new = try await store.refresh(full: full) { value, partial in
+            let new = try await store.refresh(full: full, tools: tools) { value, partial in
                 Task { @MainActor in
                     guard self.isLoading, !self.isPaused else { return }
                     (self.progress, self.snapshot) = (value, partial)
@@ -548,10 +611,11 @@ final class UsageModel {
             error = nil
             Task {
                 await checkSpikes()
-                // 先在背景備妥，打開熱力圖時就不必等。
-                if hours.isEmpty { await loadHours() }
+                // 第一次要讀全部歷史，先在背景備妥，打開熱力圖時就不必等。之後打開時才補最近兩天。
+                if await !store.hasHours { await loadHours() }
             }
         } catch {
+            changed.formUnion(reading)
             self.error = error.localizedDescription
         }
     }

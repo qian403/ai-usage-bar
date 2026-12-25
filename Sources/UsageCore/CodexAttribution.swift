@@ -82,10 +82,36 @@ struct CodexAttribution {
     }
 
     static func load(files: [String: URL], home: String = NSHomeDirectory()) -> CodexAttribution {
+        var headers: [URL: Thread] = [:]
+        return load(files: files, home: home, headers: &headers)
+    }
+    /// `headers` 是讀過的第一行。檔案只會往後加，第一行不會變，所以不必重讀。
+    static func load(files: [String: URL], home: String = NSHomeDirectory(), headers: inout [URL: Thread]) -> CodexAttribution {
         let homes = CodexHome.all(home: home)
         var threads = homes.reduce(into: [String: Thread]()) { $0.merge(Self.threads(in: $1.path)) { $0.accountID == nil ? $1 : $0 } }
-        for (stem, url) in files where threads[stem]?.accountID == nil { threads[stem] = header(url) ?? threads[stem] }
+        for (stem, url) in files where threads[stem]?.accountID == nil {
+            if headers[url] == nil { headers[url] = header(url) }
+            threads[stem] = headers[url] ?? threads[stem]
+        }
         return CodexAttribution(logins: homes.compactMap { CodexHome.login($0.path, origin: $0.origin) }, threads: threads)
+    }
+}
+
+/// 一個 Codex 帳號每小時的用量，鍵是自 1970 年起算的第幾個小時。
+struct CodexHours: Equatable, Sendable {
+    var tokens: [Int: Int] = [:], costs: [Int: Double] = [:]
+    init(tokens: [Int: Int] = [:], costs: [Int: Double] = [:]) { (self.tokens, self.costs) = (tokens, costs) }
+
+    /// `since[h]` 是第 h 個小時以後的全部用量，相鄰的相減就是那個小時的。
+    init(since totals: [Int: (tokens: Int, cost: Double)]) {
+        for (hour, total) in totals {
+            let later = totals[hour + 1], count = total.tokens - (later?.tokens ?? 0)
+            if count > 0 { (tokens[hour], costs[hour]) = (count, max(0, total.cost - (later?.cost ?? 0))) }
+        }
+    }
+    /// `hour` 以後換成新讀到的。
+    func replacing(from hour: Int, with new: CodexHours) -> CodexHours {
+        CodexHours(tokens: tokens.filter { $0.key < hour }.merging(new.tokens) { $1 }, costs: costs.filter { $0.key < hour }.merging(new.costs) { $1 })
     }
 }
 
@@ -98,6 +124,19 @@ enum CodexSplit {
         return Dictionary(grouping: recent) { attribution.account(attribution.threads[$0.key]) }.map { account, files in
             Part(account: account, files: files.map(\.value).sorted { $0.path < $1.path }, lastActivity: files.map { modified($0.value) }.max()!)
         }
+    }
+
+    /// 和上次比，從哪個時間以後的用量可能變了。沒變是 `.distantFuture`，要全部重算是 `.distantPast`。
+    /// 紀錄只會往後加，所以每個檔案上次修改以前的內容不變；新檔案從它開始的時間算起。
+    static func changed(from old: [String: Date], to new: [String: Date], since: Date?) -> Date {
+        // 還在期限內卻不見了，代表改歸別的帳號或被刪掉。
+        if old.contains(where: { new[$0.key] == nil && $0.value >= since ?? .distantPast }) { return .distantPast }
+        return new.map { stem, date in old[stem].map { $0 == date ? .distantFuture : min($0, date) } ?? started(stem) }.min() ?? .distantFuture
+    }
+    /// 檔名開頭的當地時間，例如「rollout-2026-12-26T03-45-06-…」。
+    static func started(_ stem: String) -> Date {
+        guard let match = stem.firstMatch(of: /^rollout-(\d{4}-\d\d-\d\d)T(\d\d)-(\d\d)-\d\d-/), let hour = Double(match.2), let minute = Double(match.3) else { return .distantPast }
+        return Day.date(String(match.1)) + hour * 3600 + minute * 60
     }
 
     static func link(_ part: Part, to root: URL) throws {

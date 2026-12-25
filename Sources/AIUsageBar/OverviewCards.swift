@@ -194,7 +194,7 @@ private struct QuotaCard: View {
     let account: String?
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
+        TimelineView(.minutes(while: model.isVisible)) { context in
             let accounts = shown
             VStack(alignment: .leading, spacing: 10) {
                 Text(account == nil ? CardKind.quota.title : accounts.first.map(model.title) ?? "—").font(.headline).lineLimit(1).truncationMode(.middle)

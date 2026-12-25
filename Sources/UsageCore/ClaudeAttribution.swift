@@ -101,7 +101,8 @@ struct RouteLog {
 
 /// 把精簡副本依帳號拆成各自的紀錄目錄，讓 ccusage 分別計算 5 小時區間。
 struct ClaudeSplit {
-    struct Part { var account: String?; var root: URL; var lastActivity: Date }
+    /// `revision` 在內容改變時加一。
+    struct Part { var account: String?; var root: URL; var lastActivity: Date; var revision = 0 }
 
     /// 每個帳號每小時的 token 數。同一則回應可能寫在好幾處，只算最大的那次。
     static func hours(from projects: URL, since hour: Int, attribution: ClaudeAttribution) -> [HourBucket] {
@@ -127,39 +128,86 @@ struct ClaudeSplit {
             .map { HourBucket(hour: $0.key.hour, tool: "claude", account: $0.key.account, tokens: $0.value) }
     }
 
-    /// `since` 之前就沒再更新的檔案不處理。
-    static func write(from projects: URL, to directory: URL, since: Date?, attribution: ClaudeAttribution) throws -> [Part] {
+    private struct File {
+        var read = 0
+        /// 各帳號在這個檔案裡最後一次回應的時間。
+        var accounts: [String?: Date] = [:]
+        /// 閘道還沒有紀錄的回應。紀錄可能晚一點才到，到時帳號會變。
+        var unrouted: [String: (recorded: String?, owner: ClaudeAttribution.Owner)] = [:]
+    }
+
+    let directory: URL
+    /// 在這之前就沒再更新的檔案不處理。
+    let since: Date?
+    private var files: [String: File] = [:]
+    private var folders: [String?: (index: Int, revision: Int)] = [:]
+    private var profiles: [ClaudeProfile]?
+
+    init(directory: URL, since: Date?) { (self.directory, self.since) = (directory, since) }
+
+    /// 只處理上次之後新增的部分。
+    mutating func update(from projects: URL, attribution: ClaudeAttribution) throws -> [Part] {
         let manager = FileManager.default
-        try? manager.removeItem(at: directory)
-        var parts: [String?: Part] = [:]
-        for case let relative as String in manager.enumerator(atPath: projects.path)?.allObjects ?? [] where relative.hasSuffix(".jsonl") {
-            let source = projects.appending(path: relative)
-            if let since, modified(source) < since { continue }
-            var outputs: [String?: (Data, Date)] = [:]
-            // 逐行釋放 JSON 暫存物件，否則整批處理時記憶體會一直累積。
-            for line in try Data(contentsOf: source).split(separator: UInt8(ascii: "\n")) { autoreleasepool {
-                guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      let time = (json["timestamp"] as? String).flatMap(parseISO) else { return }
-                let account: String?
-                switch attribution.owner(id: (json["message"] as? [String: Any])?["id"] as? String, recorded: json["account"] as? String) {
-                case .account(let key): account = key
-                case .unknown: account = nil
-                case .other: return
-                }
-                var output = outputs[account] ?? (Data(), .distantPast)
-                output.0 += line + [UInt8(ascii: "\n")]
-                output.1 = max(output.1, time)
-                outputs[account] = output
-            } }
-            for (account, output) in outputs {
-                var part = parts[account] ?? Part(account: account, root: directory.appending(path: "\(parts.count)"), lastActivity: .distantPast)
-                part.lastActivity = max(part.lastActivity, output.1)
-                parts[account] = part
-                let target = part.root.appending(path: "projects/\(relative)")
-                try manager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try output.0.write(to: target)
-            }
+        if profiles != attribution.profiles {
+            try? manager.removeItem(at: directory)
+            (files, folders, profiles) = ([:], folders.mapValues { ($0.index, $0.revision + 1) }, attribution.profiles)
         }
-        return Array(parts.values)
+        for case let relative as String in manager.enumerator(atPath: projects.path)?.allObjects ?? [] where relative.hasSuffix(".jsonl") {
+            let source = projects.appending(path: relative), values = try source.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]), size = values.fileSize ?? 0
+            if let since, values.contentModificationDate ?? .distantPast < since { continue }
+            var file = files[relative] ?? File()
+            if size < file.read || file.unrouted.contains(where: { attribution.routed[$0.key] != nil && attribution.owner(id: $0.key, recorded: $0.value.recorded) != $0.value.owner }) {
+                for account in file.accounts.keys {
+                    try manager.removeItem(at: target(relative, account))
+                    folders[account]!.revision += 1
+                }
+                file = File()
+            }
+            file.unrouted = file.unrouted.filter { attribution.routed[$0.key] == nil }
+            if size > file.read { try read(source, relative, into: &file, attribution) }
+            files[relative] = file
+        }
+        var latest: [String?: Date] = [:]
+        for file in files.values { latest.merge(file.accounts) { max($0, $1) } }
+        return latest.map { Part(account: $0.key, root: root($0.key), lastActivity: $0.value, revision: folders[$0.key]!.revision) }
+    }
+
+    private func root(_ account: String?) -> URL { directory.appending(path: "\(folders[account]!.index)") }
+    private func target(_ relative: String, _ account: String?) -> URL { root(account).appending(path: "projects/\(relative)") }
+
+    private mutating func read(_ source: URL, _ relative: String, into file: inout File, _ attribution: ClaudeAttribution) throws {
+        let handle = try FileHandle(forReadingFrom: source)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: UInt64(file.read))
+        guard let data = try handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { return }
+        file.read += data.distance(from: data.startIndex, to: end) + 1
+        var outputs: [String?: Data] = [:]
+        // 逐行釋放 JSON 暫存物件，否則整批處理時記憶體會一直累積。
+        for line in data[...end].split(separator: UInt8(ascii: "\n")) { autoreleasepool {
+            guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                  let time = (json["timestamp"] as? String).flatMap(parseISO) else { return }
+            let id = (json["message"] as? [String: Any])?["id"] as? String, recorded = json["account"] as? String
+            let owner = attribution.owner(id: id, recorded: recorded)
+            if let id, attribution.routed[id] == nil { file.unrouted[id] = (recorded, owner) }
+            let account: String?
+            switch owner {
+            case .account(let key): account = key
+            case .unknown: account = nil
+            case .other: return
+            }
+            outputs[account, default: Data()].append(contentsOf: line)
+            outputs[account]!.append(UInt8(ascii: "\n"))
+            file.accounts[account] = max(file.accounts[account] ?? .distantPast, time)
+        } }
+        for (account, output) in outputs {
+            folders[account] = folders[account].map { ($0.index, $0.revision + 1) } ?? (folders.count, 0)
+            let target = target(relative, account)
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let handle = try? FileHandle(forWritingTo: target) {
+                defer { try? handle.close() }
+                try handle.seekToEnd()
+                try handle.write(contentsOf: output)
+            } else { try output.write(to: target) }
+        }
     }
 }

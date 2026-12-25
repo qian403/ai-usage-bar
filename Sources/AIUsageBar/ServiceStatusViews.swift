@@ -19,7 +19,7 @@ struct ServiceStatusCard: View {
     @Environment(UsageModel.self) private var model
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
+        TimelineView(.minutes(while: model.isVisible)) { context in
             VStack(alignment: .leading, spacing: 10) {
                 ServiceHeader(font: .headline, isStacked: true, now: context.date)
                 if !model.serviceReports.isEmpty {

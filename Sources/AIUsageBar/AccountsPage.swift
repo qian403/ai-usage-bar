@@ -6,7 +6,7 @@ struct AccountsPage: View {
     @Environment(UsageModel.self) private var model
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
+        TimelineView(.minutes(while: model.isVisible)) { context in
             ScrollView {
                 LazyVStack(spacing: 12) {
                     let accounts = model.accounts

@@ -5,7 +5,7 @@ struct MenuPanel: View {
     @Environment(UsageModel.self) private var model
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
+        TimelineView(.minutes(while: model.isVisible)) { context in
             VStack(alignment: .leading, spacing: 14) {
                 let quotas = model.panelQuotas(at: context.date), active = model.activeClaude
                 let meter = quotas.first { $0.tool == "claude" && !$0.isStale(at: context.date) }?.windows.first { $0.name == "5h" }

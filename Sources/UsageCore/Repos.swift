@@ -149,11 +149,17 @@ public struct CommitCosts: Sendable {
     }
 }
 
-/// 把用量和 git 紀錄對起來。同一個 repo 的紀錄一分鐘內不重讀。
+/// 把用量和 git 紀錄對起來。repo 沒有新的 commit 就不重跑 git，最多沿用一小時。
 public actor CommitLedger {
     public static let shared = CommitLedger()
-    private var cache: [String: (readAt: Date, since: String, commits: [Commit]?)] = [:]
+    private var cache: [String: (readAt: Date, since: String, stamps: [Date], commits: [Commit]?)] = [:]
     public init() {}
+
+    /// 有新 commit、切換分支、fetch 或改了使用者設定時會變動的檔案，含每個 worktree 的。
+    static func stamps(_ root: String) -> [Date] {
+        let git = root + "/.git", worktrees = ((try? FileManager.default.contentsOfDirectory(atPath: git + "/worktrees")) ?? []).sorted()
+        return (["config", "packed-refs", "FETCH_HEAD", "logs/HEAD", "refs/heads"] + worktrees.map { "worktrees/\($0)/logs/HEAD" }).map { modified(URL(filePath: git + "/" + $0)) }
+    }
 
     /// `rows` 是篩選後的紀錄，`lifetime` 用來判斷每個 repo 從哪天開始有用量。
     public func costs(rows: [UsageRow], lifetime: [UsageRow], from: String, through: String) async -> CommitCosts {
@@ -161,13 +167,14 @@ public actor CommitLedger {
         var starts: [String: String] = [:]
         for row in lifetime { if let root = row.project.flatMap({ roots[$0] }) { starts[root] = min(starts[root] ?? row.day, row.day) } }
         let needed = Set(rows.compactMap { $0.project.flatMap { roots[$0] } }), now = Date()
-        let stale = needed.filter { root in cache[root].map { now.timeIntervalSince($0.readAt) > 60 || $0.since != starts[root]! } ?? true }
+        let stamps = Dictionary(uniqueKeysWithValues: needed.map { ($0, Self.stamps($0)) })
+        let stale = needed.filter { root in cache[root].map { now.timeIntervalSince($0.readAt) > 3600 || $0.since != starts[root]! || $0.stamps != stamps[root]! } ?? true }
             .map { (root: $0, since: starts[$0]!) }
         await withTaskGroup(of: (String, [Commit]?).self) { group in
             var pending = stale.makeIterator()
             func next() { if let item = pending.next() { group.addTask { (item.root, await GitLog.commits(in: item.root, since: Day.date(item.since))) } } }
             for _ in 0..<4 { next() }
-            while let (root, commits) = await group.next() { cache[root] = (now, starts[root]!, commits); next() }
+            while let (root, commits) = await group.next() { cache[root] = (now, starts[root]!, stamps[root]!, commits); next() }
         }
         return CommitCosts(rows: rows, roots: roots, commits: cache.compactMapValues(\.commits), starts: starts, from: from, through: through)
     }

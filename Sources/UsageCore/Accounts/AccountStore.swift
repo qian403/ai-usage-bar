@@ -84,10 +84,11 @@ public actor AccountStore {
     }
 
     /// 同一帳號自動更新至少隔 10 分鐘，用量正在上升的隔 5 分鐘，手動至少隔 1 分鐘。
-    public func refresh(_ scope: Scope, manual: Bool = false) async -> [Account] {
+    /// `isOpening` 是剛打開畫面，超過 2 分鐘的數字就先更新。
+    public func refresh(_ scope: Scope, manual: Bool = false, isOpening: Bool = false) async -> [Account] {
         let now = Date()
         func isDue(_ id: String) -> Bool {
-            let interval: TimeInterval = manual ? 60 : rising.contains(id) ? 290 : 590
+            let interval: TimeInterval = manual ? 60 : isOpening ? 120 : rising.contains(id) ? 290 : 590
             guard now.timeIntervalSince(attemptedAt[id] ?? .distantPast) > interval else { return false }
             attemptedAt[id] = now
             return true

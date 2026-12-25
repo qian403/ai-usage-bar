@@ -462,7 +462,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         try archive.update()
         var log = RouteLog(directory: base, source: base.appending(path: "no-magpie").path)
         let routed = try await log.update()
-        let parts = try ClaudeSplit.write(from: archive.projects, to: base.appending(path: "split"), since: nil, attribution: ClaudeAttribution(profiles: [work, home], routed: routed))
+        let parts = try ClaudeSplit(directory: base.appending(path: "split"), since: nil).updated(from: archive.projects, attribution: ClaudeAttribution(profiles: [work, home], routed: routed))
         let lines = try parts.reduce(into: [:]) { $0[$1.account ?? "?"] = try String(contentsOf: $1.root.appending(path: "projects/-p/s.jsonl"), encoding: .utf8).split(separator: "\n").count }
         #expect(routed.isEmpty && lines == [work.key: 1, home.key: 2])
     }
@@ -500,7 +500,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
 
         func split() throws -> [String: Int] {
             let attribution = ClaudeAttribution(profiles: [work, home], routed: ["m4": "a@example.com · Acme"])
-            return try ClaudeSplit.write(from: archive.projects, to: base.appending(path: "split"), since: nil, attribution: attribution).reduce(into: [:]) {
+            return try ClaudeSplit(directory: base.appending(path: "split"), since: nil).updated(from: archive.projects, attribution: attribution).reduce(into: [:]) {
                 $0[$1.account ?? "?"] = try String(contentsOf: $1.root.appending(path: "projects/-p/s.jsonl"), encoding: .utf8).split(separator: "\n").count
             }
         }
@@ -565,5 +565,12 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect(list.title(of: two, names: ["2": "工作"]) == "工作" && list.title(of: two, names: ["2": ""]) == "b@example.com")
         #expect(list.map { list.title(of: $0, isPrivate: true) } == ["Claude 1", "Claude 2"] && [one].title(of: one, isPrivate: true) == "Claude")
         #expect(list.title(of: two, names: ["2": "工作"], isPrivate: true) == "工作")
+    }
+}
+
+extension ClaudeSplit {
+    func updated(from projects: URL, attribution: ClaudeAttribution) throws -> [Part] {
+        var copy = self
+        return try copy.update(from: projects, attribution: attribution)
     }
 }

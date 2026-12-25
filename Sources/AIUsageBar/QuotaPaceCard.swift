@@ -7,7 +7,7 @@ struct QuotaPaceCard: View {
     var limit = 6
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
+        TimelineView(.minutes(while: model.isVisible)) { context in
             let items = model.accounts.paces(at: context.date).prefix(limit)
             VStack(alignment: .leading, spacing: 10) {
                 Text(loc("Quota pace")).font(.headline)

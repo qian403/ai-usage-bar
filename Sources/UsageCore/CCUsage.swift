@@ -17,9 +17,15 @@ struct CCUsage: Sendable {
     }
 
     /// 用環境變數指定資料位置的工具。把沒用到的指到空資料夾，ccusage 就不必讀它們。
-    private static let locations = ["codex": "CODEX_HOME", "opencode": "OPENCODE_DATA_DIR", "kilo": "KILO_DATA_DIR",
+    private static let locations = ["claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "opencode": "OPENCODE_DATA_DIR", "kilo": "KILO_DATA_DIR",
                                     "pi": "PI_AGENT_DIR", "antigravity": "ANTIGRAVITY_DATA_DIR"]
     static let allButOpenCode = Set(locations.keys).subtracting(["opencode"])
+
+    /// 有變動的工具裡，要請 ccusage 讀的；nil 表示都不必。oh-my-pi 和 pi 共用一個設定。
+    static func readable(_ tools: Set<String>) -> Set<String>? {
+        let found = tools.subtracting(["vscode", "claude-app"])
+        return found.isEmpty ? nil : found.contains("omp") ? found.union(["pi"]) : found
+    }
 
     static func disabling(_ only: Set<String>?) -> [String: String] {
         guard let only else { return [:] }
@@ -51,19 +57,18 @@ struct CCUsage: Sendable {
         }
     }
 
-    /// 一個 Codex 帳號的區間，由各時區的日報換算出每小時的用量再組成。
-    func blocks(_ part: CodexSplit.Part, root: URL) async throws -> [Block] {
-        struct Report: Decodable {
-            struct Row: Decodable { let date: String; let totalTokens: Int; let costUSD: Double }
-            let daily: [Row]
-        }
-        let now = Date()
+    private struct CodexReport: Decodable {
+        struct Row: Decodable { let date: String; let totalTokens: Int; let costUSD: Double }
+        let daily: [Row]
+    }
+    /// 一個 Codex 帳號每小時的用量，由各時區的日報換算。
+    func codexHours(root: URL, through now: Int) async throws -> CodexHours {
         var tokens: [Int: Int] = [:], costs: [Int: Double] = [:]
-        try await withThrowingTaskGroup(of: (Int, [Report.Row]).self) { group in
+        try await withThrowingTaskGroup(of: (Int, [CodexReport.Row]).self) { group in
             var pending = HourMath.offsets.makeIterator()
             func next() {
                 guard let offset = pending.next() else { return }
-                group.addTask { (offset, try JSONDecoder().decode(Report.self, from: await run(["codex", "daily"], codexHome: root, zone: HourMath.zone(offset))).daily) }
+                group.addTask { (offset, try JSONDecoder().decode(CodexReport.self, from: await run(["codex", "daily"], codexHome: root, zone: HourMath.zone(offset))).daily) }
             }
             for _ in 0..<4 { next() }
             while let (offset, rows) = try await group.next() {
@@ -74,8 +79,21 @@ struct CCUsage: Sendable {
                 next()
             }
         }
-        let through = Int(now.timeIntervalSince1970 / 3600)
-        return CodexSplit.blocks(tokens: HourMath.hourly(tokens, through: through), costs: HourMath.hourly(costs, through: through), account: part.account, at: now)
+        return CodexHours(tokens: HourMath.hourly(tokens, through: now), costs: HourMath.hourly(costs, through: now))
+    }
+    /// 只重讀 `first` 以後的小時：每個整點起算的總量相減，一小時只要跑一次。
+    func codexHours(root: URL, from first: Int, through now: Int) async throws -> CodexHours {
+        let totals = try await withThrowingTaskGroup(of: (Int, Int, Double).self) { group in
+            for hour in first...max(first, now) {
+                let (zone, day) = HourMath.midnight(at: hour)
+                group.addTask {
+                    let rows = try JSONDecoder().decode(CodexReport.self, from: await run(["codex", "daily", "--since", day], codexHome: root, zone: zone)).daily
+                    return (hour, rows.reduce(0) { $0 + $1.totalTokens }, rows.reduce(0) { $0 + $1.costUSD })
+                }
+            }
+            return try await group.reduce(into: [Int: (tokens: Int, cost: Double)]()) { $0[$1.0] = ($1.1, $1.2) }
+        }
+        return CodexHours(since: totals)
     }
 
     /// 每個工具從各整點起算 24 小時的 token 數。OpenCode 的資料庫太大，另外處理。

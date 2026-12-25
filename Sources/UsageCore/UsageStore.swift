@@ -52,11 +52,16 @@ public actor UsageStore {
     private let pricing: Pricing
     private let archive: ClaudeArchive
     private var routes: RouteLog
-    /// 每個 Codex 帳號上次算出的區間，紀錄沒變就不重算。
-    private var codex: [CodexSplit.Part: [Block]] = [:]
+    /// 每個 Codex 帳號上次算出的每小時用量，與當時各紀錄檔的修改時間。
+    private var codex: [String?: (files: [String: Date], hours: CodexHours)] = [:]
+    private var headers: [URL: CodexAttribution.Thread] = [:]
+    private var split: ClaudeSplit?
+    /// 每個 Claude 帳號上次算出的區間。
+    private var claude: [String?: (revision: Int, blocks: [Block])] = [:]
     private var snapshot = Snapshot()
     /// 上次算好的某一天每小時用量，以及當時那天的紀錄。
-    private var daySlots: (day: String, rows: Set<UsageRow>, slots: [HourSlot])?
+    /// `metered` 不含自行解析的工具，`readAt` 之後的小時才需要重讀。
+    private var daySlots: (day: String, rows: Set<UsageRow>, slots: [HourSlot], metered: [HourSlot], readAt: Date)?
     private var cacheURL: URL { directory.appending(path: "usage.json") }
 
     public init(binary: URL, directory: URL) {
@@ -73,9 +78,10 @@ public actor UsageStore {
         return snapshot
     }
 
-    public func refresh(full: Bool = false, progress: @Sendable (Double, Snapshot) -> Void = { _, _ in }) async throws -> Snapshot {
+    /// `tools` 是紀錄有變動的工具，其他的沿用上次讀到的；nil 是全部重讀。
+    public func refresh(full: Bool = false, tools: Set<String>? = nil, progress: @Sendable (Double, Snapshot) -> Void = { _, _ in }) async throws -> Snapshot {
         try pricing.writeConfig(pricing.savedOverrides())
-        try archive.update()
+        if tools?.contains("claude") ?? true { try archive.update() }
         if snapshot.timeZone != TimeZone.current.identifier { snapshot = Snapshot() }
         let today = Day.key(Date())
         let rebuild = full || snapshot.lastDay == nil || snapshot.engine != Self.engineVersion
@@ -94,6 +100,8 @@ public actor UsageStore {
                 done += batch.count
                 progress(Double(done) / Double(days.count), snapshot)
             }
+        } else if snapshot.lastDay == today, let tools {
+            if let readable = CCUsage.readable(tools) { try await read([today], only: [today: readable], background: true) }
         } else {
             try await read(Day.range(from: snapshot.lastDay!, through: today), background: true)
         }
@@ -101,15 +109,18 @@ public actor UsageStore {
         let unpriced = snapshot.rows.filter { $0.cost == nil && !["vscode", "claude-app"].contains($0.tool) }
         let priced = await pricing.update(missing: Set(unpriced.map(\.model)))
         if !priced.isEmpty {
+            (claude, codex, daySlots) = ([:], [:], nil)
             try await read(Set(unpriced.filter { priced.contains(Pricing.bareName($0.model)) }.map(\.day)).sorted(), background: true)
         }
 
         // 必須在定價之後讀，區間費用才會用到同一份價格。
-        try await readBlocks(all: rebuild || !priced.isEmpty || snapshot.blocksPerAccount != true || snapshot.hasCodexBlocks != true, repriced: !priced.isEmpty)
-        readRecords(all: rebuild)
-        snapshot.codexLimits = CodexLimits.latest(.load(files: [:]))
-        snapshot.codexOwners = sqliteRows(expand("~/.codex/state_5.sqlite"), "select rollout_path, creator_account_id from threads where creator_account_id is not null")
-            .reduce(into: [:]) { $0[Codex.stem($1[0])] = $1[1] }
+        try await readBlocks(all: rebuild || !priced.isEmpty || snapshot.blocksPerAccount != true || snapshot.hasCodexBlocks != true, tools: tools)
+        readRecords(all: rebuild, tools: rebuild ? nil : tools)
+        if rebuild || tools?.contains("codex") ?? true {
+            snapshot.codexLimits = CodexLimits.latest(.load(files: [:], headers: &headers))
+            snapshot.codexOwners = sqliteRows(expand("~/.codex/state_5.sqlite"), "select rollout_path, creator_account_id from threads where creator_account_id is not null")
+                .reduce(into: [:]) { $0[Codex.stem($1[0])] = $1[1] }
+        }
         (snapshot.engine, snapshot.timeZone, snapshot.lastDay) = (Self.engineVersion, TimeZone.current.identifier, today)
         try JSONEncoder().encode(snapshot).write(to: cacheURL, options: .atomic)
         return snapshot
@@ -141,44 +152,65 @@ public actor UsageStore {
         }
     }
 
-    private func readBlocks(all: Bool, repriced: Bool = false) async throws {
+    private func readBlocks(all: Bool, tools: Set<String>? = nil) async throws {
         // 多讀幾天再只取最近兩天，區間的起點才不會因為前文被截掉而改變。
-        let now = Date(), day: TimeInterval = 86_400
-        let attribution = try await attribution()
-        let parts = try ClaudeSplit.write(from: archive.projects, to: directory.appending(path: "claude-accounts"),
-                                          since: all ? nil : now - 8 * day, attribution: attribution)
-        var blocks: [Block] = []
-        for part in parts { blocks += try await engine.blocks(part) }
-        if repriced { codex = [:] }
-        blocks += try await codexBlocks(since: all ? nil : now - 8 * day)
+        let now = Date(), day: TimeInterval = 86_400, since = all ? nil : Calendar.current.startOfDay(for: now) - 8 * day
+        if all || split == nil || tools?.contains("claude") ?? true { try await readClaudeBlocks(since: since) }
+        if all || codex.isEmpty || tools?.contains("codex") ?? true { try await readCodexHours(since: since) }
+        let blocks = claude.values.flatMap(\.blocks).map { var block = $0; block.isActive = block.isActive && block.endTime > now; return block }
+            + codex.flatMap { CodexSplit.blocks(tokens: $0.value.hours.tokens, costs: $0.value.hours.costs, account: $0.key, at: now) }
         snapshot.merge(blocks: blocks, since: all ? nil : now - 2 * day)
         if all { (snapshot.blocksPerAccount, snapshot.hasCodexBlocks) = (true, true) }
+    }
+
+    private func readClaudeBlocks(since: Date?) async throws {
+        let attribution = try await attribution()
+        // 中途失敗就整個重來，不沿用寫到一半的檔案。每天也重來一次，超過期限的才會清掉。
+        var split = split.flatMap { $0.since == since && since != nil ? $0 : nil } ?? {
+            claude = [:]
+            return ClaudeSplit(directory: directory.appending(path: "claude-accounts"), since: since)
+        }()
+        self.split = nil
+        let parts = try split.update(from: archive.projects, attribution: attribution)
+        claude = claude.filter { item in parts.contains { $0.account == item.key } }
+        for part in parts where claude[part.account]?.revision != part.revision { claude[part.account] = (part.revision, try await engine.blocks(part)) }
+        self.split = split
         for part in parts { if let account = part.account { snapshot.claudeActivity = (snapshot.claudeActivity ?? [:]).merging([account: part.lastActivity]) { max($0, $1) } } }
     }
 
-    private func codexBlocks(since: Date?) async throws -> [Block] {
+    private func readCodexHours(since: Date?) async throws {
         let files = CodexAttribution.files()
-        let parts = CodexSplit.parts(files, since: since, attribution: .load(files: files)), root = directory.appending(path: "codex-accounts")
+        let parts = CodexSplit.parts(files, since: since, attribution: .load(files: files, headers: &headers)), root = directory.appending(path: "codex-accounts")
         try? FileManager.default.removeItem(at: root)
-        codex = codex.filter { parts.contains($0.key) }
-        for (index, part) in parts.enumerated() where codex[part] == nil {
+        codex = codex.filter { item in parts.contains { $0.account == item.key } }
+        let now = Int(Date().timeIntervalSince1970 / 3600)
+        for (index, part) in parts.enumerated() {
+            let dates = Dictionary(uniqueKeysWithValues: part.files.map { (Codex.stem($0.path), modified($0)) }), old = codex[part.account]
+            // 多留一小時，寫入比回應晚的才不會漏。
+            let changed = old.map { CodexSplit.changed(from: $0.files, to: dates, since: since) } ?? .distantPast, first = Int((max(changed, .init(timeIntervalSince1970: 0)).timeIntervalSince1970 / 3600)) - 1
+            if changed == .distantFuture { continue }
             let folder = root.appending(path: "\(index)")
             try CodexSplit.link(part, to: folder)
-            codex[part] = try await engine.blocks(part, root: folder)
+            let hours = if let old, now - first < 8 { old.hours.replacing(from: first, with: try await engine.codexHours(root: folder, from: first, through: now)) }
+                else { try await engine.codexHours(root: folder, through: now) }
+            codex[part.account] = (dates, hours)
         }
-        return codex.values.flatMap(\.self)
     }
 
     private func attribution() async throws -> ClaudeAttribution {
         var log = routes
         let routed = try await log.update()
         routes = log
-        return ClaudeAttribution(profiles: Array(ClaudeProfile.all().values), routed: routed)
+        // 順序固定，才看得出帳號有沒有變。
+        return ClaudeAttribution(profiles: ClaudeProfile.all().sorted { $0.key < $1.key }.map(\.value), routed: routed)
     }
 
     // MARK: 時段
 
     private struct Hours: Codable { var through: Int; var buckets: [HourBucket] }
+
+    /// 每小時的用量是不是已經讀過全部歷史。
+    public var hasHours: Bool { FileManager.default.fileExists(atPath: directory.appending(path: "hours.json").path) }
 
     /// 每小時的用量。第一次讀全部歷史，之後只補最近兩天。
     public func hours(partial: @Sendable ([HourBucket]) -> Void = { _ in }) async throws -> [HourBucket] {
@@ -224,9 +256,12 @@ public actor UsageStore {
         guard !rows.isEmpty else { return [] }
         if let daySlots, daySlots.day == day, daySlots.rows == rows { return daySlots.slots }
         let boundaries = HourSlot.boundaries(of: day, .current), now = Date(), engine = engine
+        // 過去的小時不會再變，從上次讀到的前一小時接下去就好。
+        let last = daySlots.flatMap { old in old.day == day && old.readAt < boundaries.last!.date ? boundaries.lastIndex { $0.date <= old.readAt - 3600 } : nil } ?? 0
+        let first = min(last, daySlots?.metered.count ?? 0), kept = first > 0 ? Array(daySlots!.metered.prefix(first)) : [], rest = Array(boundaries[first...])
         var since: [Int: [UsageRow]] = [:]
         try await withThrowingTaskGroup(of: (Int, [UsageRow]).self) { group in
-            var pending = boundaries.enumerated().filter { $0.element.date <= now }.makeIterator()
+            var pending = rest.enumerated().filter { $0.element.date <= now }.makeIterator()
             func next() { if let (index, boundary) = pending.next() { group.addTask { (index, try await engine.rows(since: boundary)) } } }
             for _ in 0..<4 { next() }
             while let (index, rows) = try await group.next() {
@@ -235,7 +270,8 @@ public actor UsageStore {
                 next()
             }
         }
-        var slots = HourSlot.slots(boundaries, since: since, day: day)
+        let metered = kept + HourSlot.slots(rest, since: since, day: day)
+        var slots = metered
         // 自行解析的工具有每則回應的時間，直接分到各小時。
         let records = adapters.flatMap { adapter in
             adapter.records(modifiedSince: boundaries[0].date) { time in slots.firstIndex { $0.start <= time && time < $0.end }.map(String.init) ?? "" }
@@ -245,7 +281,7 @@ public actor UsageStore {
             row.day = day
             slots[index].rows.append(row)
         }
-        daySlots = (day, rows, slots)
+        daySlots = (day, rows, slots, metered, now)
         return slots
     }
 
@@ -282,8 +318,8 @@ public actor UsageStore {
         }
     }
 
-    private func readRecords(all: Bool) {
-        for adapter in adapters {
+    private func readRecords(all: Bool, tools: Set<String>?) {
+        for adapter in adapters where tools?.contains(adapter.id) ?? true {
             let start = Date()
             let rows = adapter.records(modifiedSince: all ? .distantPast : snapshot.recordsRead?[adapter.id] ?? .distantPast) { Day.key($0) }
             let sessions = Set(rows.map(\.session))
