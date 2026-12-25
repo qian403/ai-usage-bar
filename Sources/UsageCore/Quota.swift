@@ -154,8 +154,20 @@ enum OrcaQuota {
 }
 
 public extension Meter {
-    /// 區間長度；不是固定長度的額度沒有。
-    var length: TimeInterval? { name.hasSuffix("5h") ? 18_000 : name.hasSuffix("每週") ? 604_800 : nil }
+    /// 區間長度；不知道週期的額度沒有。
+    var length: TimeInterval? {
+        if let startsAt, let resetsAt, resetsAt > startsAt { return resetsAt.timeIntervalSince(startsAt) }
+        if name.hasSuffix("5h") { return 18_000 }
+        if name.hasSuffix("每日") { return 86_400 }
+        if name.hasSuffix("每週") { return 604_800 }
+        // 每個月長短不同，要從重置時間往回算。
+        return name.hasSuffix("每月") ? resetsAt.map { $0.timeIntervalSince(Self.monthBefore($0)) } : nil
+    }
+    internal static func monthBefore(_ date: Date) -> Date {
+        Day.calendar(TimeZone(identifier: "UTC")!).date(byAdding: .month, value: -1, to: date)!
+    }
+    /// 平均節奏。一天以內的區間太短，看節奏沒有意義。
+    func pace(at now: Date) -> Double? { (length ?? 0) >= 86_400 ? elapsedFraction(at: now) : nil }
     /// 區間已經過了多少，也就是平均分配時此刻該用掉的比例。
     func elapsedFraction(at now: Date) -> Double? {
         guard let length, let resetsAt, resetsAt > now else { return nil }

@@ -83,7 +83,8 @@ enum QuotaAPI {
                 let window = dict(limit[key])
                 guard let seconds = window["limit_window_seconds"] as? Double else { return nil }
                 let name = seconds == 604_800 ? "每週" : seconds > 604_800 ? "\(Int(seconds / 86_400))d" : "\(Int(seconds / 3600))h"
-                return Meter(prefix + name, used: window["used_percent"] as? Double, resetsAt: date(window["reset_at"]))
+                let reset = date(window["reset_at"])
+                return Meter(prefix + name, used: window["used_percent"] as? Double, resetsAt: reset, startsAt: reset.map { $0 - seconds })
             }
         }
         let extra = (json["additional_rate_limits"] as? [[String: Any]] ?? []).flatMap {
@@ -98,10 +99,12 @@ enum QuotaAPI {
     private static func copilot(_ json: [String: Any]) -> Report? {
         guard let snapshots = json["quota_snapshots"] as? [String: Any] else { return nil }
         let reset = date(json["quota_reset_date_utc"]) ?? date(json["quota_reset_date"])
+        // 官方文件：所有方案都在每月 1 日 00:00 UTC 重置。
+        let start = reset.map(Meter.monthBefore)
         let meters = [("Premium", "premium_interactions"), ("Chat", "chat"), ("Completions", "completions")].compactMap { name, key -> Meter? in
             let item = dict(snapshots[key])
             guard item["unlimited"] as? Bool != true, item["has_quota"] as? Bool != false else { return nil }
-            return Meter(name, used: remaining(item["percent_remaining"]), resetsAt: reset)
+            return Meter(name, used: remaining(item["percent_remaining"]), resetsAt: reset, startsAt: start)
         }
         let plan = (json["access_type_sku"] as? String)?.contains("free") == true ? "Free" : (json["copilot_plan"] as? String)?.capitalized
         return Report(identity: json["login"] as? String, plan: plan, meters: meters)
@@ -110,16 +113,16 @@ enum QuotaAPI {
     private static func cursor(_ json: [String: Any]) -> Report? {
         guard json["membershipType"] != nil || json["individualUsage"] != nil else { return nil }
         let usage = dict(json["individualUsage"]), plan = dict(usage["plan"]), demand = dict(usage["onDemand"])
-        let reset = date(json["billingCycleEnd"])
+        let reset = date(json["billingCycleEnd"]), start = date(json["billingCycleStart"]) ?? reset.map(Meter.monthBefore)
         func ratio(_ item: [String: Any]) -> Double? {
             guard let used = item["used"] as? Double, let limit = item["limit"] as? Double, limit > 0 else { return nil }
             return used / limit * 100
         }
         return Report(plan: (json["membershipType"] as? String)?.capitalized, meters: [
-            Meter("每月", used: plan["totalPercentUsed"] as? Double ?? ratio(plan), resetsAt: reset),
-            Meter("Auto", used: plan["autoPercentUsed"] as? Double, resetsAt: reset),
-            Meter("API", used: plan["apiPercentUsed"] as? Double, resetsAt: reset),
-            demand["enabled"] as? Bool == true ? Meter("隨用隨付", used: ratio(demand), resetsAt: reset) : nil,
+            Meter("每月", used: plan["totalPercentUsed"] as? Double ?? ratio(plan), resetsAt: reset, startsAt: start),
+            Meter("Auto", used: plan["autoPercentUsed"] as? Double, resetsAt: reset, startsAt: start),
+            Meter("API", used: plan["apiPercentUsed"] as? Double, resetsAt: reset, startsAt: start),
+            demand["enabled"] as? Bool == true ? Meter("隨用隨付", used: ratio(demand), resetsAt: reset, startsAt: start) : nil,
         ].compactMap(\.self))
     }
 
@@ -129,9 +132,10 @@ enum QuotaAPI {
         let session = dict(included["session"]), weekly = dict(included["weekly"])
         var meters = [Meter("Session", used: remaining(session["remaining_percent"]), resetsAt: date(session["resets_at"])),
                       Meter("每週", used: remaining(weekly["remaining_percent"]), resetsAt: date(weekly["resets_at"]))].compactMap(\.self)
+        let period = dict(included["period"])
         let allowance = included["allowance_usd"] as? Double, balance = included["balance_usd"] as? Double
         if let allowance, let balance, allowance > 0,
-           let item = Meter("每月", used: (allowance - balance) / allowance * 100, resetsAt: date(dict(included["period"])["until"])) { meters.append(item) }
+           let item = Meter("每月", used: (allowance - balance) / allowance * 100, resetsAt: date(period["until"]), startsAt: date(period["from"])) { meters.append(item) }
         let purchased = dict(json["purchased"])["balance_usd"] as? Double
         return Report(plan: meters.isEmpty ? "無內含額度" : nil, meters: meters, credits: purchased.map { "點數 " + dollars($0) })
     }
@@ -180,15 +184,16 @@ enum QuotaAPI {
     private static func windsurf(_ json: [String: Any]) -> Report? {
         guard let plan = json["planName"] as? String else { return nil }
         let quota = dict(json["quotaUsage"]), usage = dict(json["usage"])
-        let end = (json["endTimestamp"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
+        func time(_ key: String) -> Date? { (json[key] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) } }
+        let start = time("startTimestamp"), end = time("endTimestamp")
         func ratio(_ used: String, _ total: String) -> Double? {
             guard let used = usage[used] as? Double, let total = usage[total] as? Double, total > 0 else { return nil }
             return used / total * 100
         }
         let current = [Meter("每日", used: remaining(quota["dailyRemainingPercent"]), resetsAt: date(quota["dailyResetAtUnix"])),
                        Meter("每週", used: remaining(quota["weeklyRemainingPercent"]), resetsAt: date(quota["weeklyResetAtUnix"]))].compactMap(\.self)
-        let legacy = [Meter("Messages", used: ratio("usedMessages", "messages"), resetsAt: end),
-                      Meter("Flow actions", used: ratio("usedFlowActions", "flowActions"), resetsAt: end)].compactMap(\.self)
+        let legacy = [Meter("Messages", used: ratio("usedMessages", "messages"), resetsAt: end, startsAt: start),
+                      Meter("Flow actions", used: ratio("usedFlowActions", "flowActions"), resetsAt: end, startsAt: start)].compactMap(\.self)
         return Report(plan: plan, meters: current.isEmpty ? legacy : current)
     }
 

@@ -8,7 +8,7 @@ struct PaceBar: View {
     let now: Date
 
     var body: some View {
-        let used = min(1, meter.usedPercent / 100), pace = meter.name.hasSuffix("每週") ? meter.elapsedFraction(at: now) : nil
+        let used = min(1, meter.usedPercent / 100), pace = meter.pace(at: now)
         GeometryReader { geometry in
             let width = geometry.size.width
             ZStack(alignment: .leading) {

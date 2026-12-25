@@ -29,13 +29,16 @@ public struct Meter: Hashable, Sendable, Identifiable {
     public var name: String
     public var usedPercent: Double
     public var resetsAt: Date?
+    /// 來源有給區間起點時才有，否則由名稱推算長度。
+    var startsAt: Date?
     /// 來源沒給重置時間時，讀數最多能用到什麼時候。
     var validUntil: Date?
     public var id: String { name }
 
     func isValid(at now: Date) -> Bool { (resetsAt ?? validUntil).map { $0 > now } ?? true }
 
-    init?(_ name: String, used: Double?, resetsAt: Date?, validUntil: Date? = nil) {
+    init?(_ name: String, used: Double?, resetsAt: Date?, startsAt: Date? = nil, validUntil: Date? = nil) {
+        self.startsAt = startsAt
         self.validUntil = validUntil
         guard let used, used.isFinite, used >= 0 else { return nil }
         (self.name, usedPercent, self.resetsAt) = (name, used, resetsAt)
