@@ -37,9 +37,10 @@ struct MenuPanel: View {
 
     @ViewBuilder private var notices: some View {
         let issues = LoginIssue.allCases.filter { issue in model.accounts.contains { $0.loginIssue == issue } }
-        if !issues.isEmpty || !model.serviceEvents.isEmpty {
+        if !issues.isEmpty || !model.serviceEvents.isEmpty || model.update != .none {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(model.serviceEvents) { ServiceEventRow(event: $0) }
+                UpdateRow()
                 ForEach(issues, id: \.self) { issue in
                     LoginIssueRow(issue: issue, names: model.names(of: model.accounts.filter { $0.loginIssue == issue })) {
                         model.closeFloatingPanel()

@@ -100,13 +100,20 @@ final class UsageModel {
     private(set) var isNotifyingLogins = UserDefaults.standard.bool(forKey: "isNotifyingLogins")
     private(set) var isLoading = false
     private(set) var progress: Double?
-    private(set) var error: String?
+    private(set) var error: String? { didSet { if let error { errors.add(error, from: "usage") } } }
     private(set) var updatedAt: Date?
     /// 每次有新資料就加一，讓檢視知道要重算。
     private(set) var revision = 0
     /// 拖曳卡片時先不換資料，免得所有卡片一起重算而卡住。
     @ObservationIgnored var isPaused = false
 
+    enum Update: Equatable { case none, available, installing(Double?), failed(String) }
+    private(set) var update = Update.none
+
+    @ObservationIgnored private var errors = ErrorLog()
+    /// 發布版沒有原始碼資料夾，不能從 app 更新。
+    @ObservationIgnored private let source = SourceUpdate(info: Bundle.main.infoDictionary ?? [:], log: .applicationSupportDirectory.appending(path: "AIUsageBar/update.log"))
+    @ObservationIgnored private var updateCheckedAt = Date.distantPast
     @ObservationIgnored private let store: UsageStore
     @ObservationIgnored private let accountStore = AccountStore()
     @ObservationIgnored private let serviceStore = ServiceStatusStore()
@@ -143,12 +150,14 @@ final class UsageModel {
             updateQuotas()
             await refresh()
         }
+        if let reason = source?.unfinished() { failUpdate(reason) }
         // 標題會隨區間重置改變，所以每分鐘看一次；檔案沒變就不重讀，網路查詢另有 10 分鐘間隔。
         Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshAccounts(.background)
                 await self?.sweepLogins()
                 await self?.refreshServices()
+                await self?.checkForUpdate()
                 try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
             }
         }
@@ -160,7 +169,13 @@ final class UsageModel {
         let resolved = ToolQuota.resolve(rawAccounts.liveQuotas + local, at: now)
         if resolved != quotas { quotas = resolved }
         let filled = rawAccounts.filling(from: ToolQuota.resolve(local, at: now) + (local.filter(\.isForOneAccount) + localQuotas.readDesktop()).current(at: now))
-        if filled != accounts { accounts = filled }
+        if filled != accounts {
+            for account in filled {
+                guard case .failed(let message) = account.state, accounts.first(where: { $0.id == account.id })?.state != account.state else { continue }
+                errors.add(message, from: account.provider.rawValue)
+            }
+            accounts = filled
+        }
         let title = title(at: now)
         if title != menuTitle { menuTitle = title }
         history.record(accounts)
@@ -258,6 +273,51 @@ final class UsageModel {
             if title.hasPrefix(account.provider.name) { return title }
             return self.accounts.count { $0.provider == account.provider } == 1 ? provider : "\(provider) \(title)"
         }
+    }
+
+    // MARK: 更新
+
+    /// 每小時看一次 GitHub 的 main 有沒有更新。
+    private func checkForUpdate() async {
+        guard let source, update == .none, Date().timeIntervalSince(updateCheckedAt) > 3600 else { return }
+        updateCheckedAt = Date()
+        do { if try await source.isAvailable(), update == .none { update = .available } }
+        catch { errors.add(error.localizedDescription, from: "update check") }
+    }
+
+    func installUpdate() async {
+        guard let source else { return }
+        if case .installing = update { return }
+        update = .installing(nil)
+        do {
+            try await source.install { value in
+                Task { @MainActor in if case .installing = self.update { self.update = .installing(value) } }
+            }
+            update = .none
+        } catch { failUpdate(error.localizedDescription) }
+    }
+    private func failUpdate(_ reason: String) {
+        update = .failed(reason)
+        errors.add(reason, from: "update")
+    }
+
+    // MARK: 診斷
+
+    func copyDiagnostics(launchesAtLogin: Bool) async {
+        var report = Diagnostics()
+        let info = Bundle.main.infoDictionary ?? [:]
+        report.version = info["CFBundleShortVersionString"] as? String ?? "?"
+        report.commit = (info["SourceCommit"] as? String).map { String($0.prefix(7)) }
+        report.system = ProcessInfo.processInfo.operatingSystemVersionString
+        report.language = language ?? "system"
+        (report.updatedAt, report.rows, report.accounts, report.events, report.errors) = (updatedAt, snapshot.rows, accounts, serviceEvents, errors.entries)
+        report.services = Service.used(rows: snapshot.rows, accounts: accounts, at: .now)
+        report.privateNames = Array(accountNames.values)
+        report.settings = [("launch at login", launchesAtLogin), ("hide personal info", isPrivate), ("quota notifications", isNotifying), ("sign-in notifications", isNotifyingLogins),
+                           ("spending notifications", isWatchingSpikes), ("weekly digest", WeeklyDigestNotifier.shared.isOn), ("keyboard shortcut", hasShortcut), ("updates from source", source != nil)]
+        let text = await Task.detached { [report] in report.text() }.value
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     // MARK: 服務狀態

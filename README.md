@@ -43,7 +43,7 @@ Requires Xcode 27.
 scripts/install.sh
 ```
 
-This builds the app, quits any running copy, installs it to `/Applications` and opens it. Run it again to update. `scripts/build.sh` only builds, into `build/`. Both use your Apple Development certificate if you have one, so Keychain permissions survive rebuilds; otherwise they sign ad hoc.
+This builds the app, quits any running copy, installs it to `/Applications` and opens it. Run it again to update, or click **Update to the latest version** in the panel, which appears when `main` on GitHub is newer than your build. That runs the same script in the folder you built from. If that folder has uncommitted changes, unpushed commits or another branch checked out, it is left alone and the panel shows why. `scripts/build.sh` only builds, into `build/`. Both use your Apple Development certificate if you have one, so Keychain permissions survive rebuilds; otherwise they sign ad hoc.
 
 The first launch reads your full history, which can take a minute or two. The latest week appears first.
 
@@ -52,6 +52,8 @@ If the icon does not fit in the menu bar, macOS hides it behind `«`. Open the a
 ## Privacy
 
 Everything is computed on your Mac. There is no server, no account and no telemetry.
+
+**Copy diagnostics** in Settings puts a text report on the clipboard and sends it nowhere. It lists versions, tools, account states by number, service status, settings and recent errors. Names, emails, projects, paths and credentials are removed.
 
 **What stays local.** The cache in `~/Library/Application Support/AIUsageBar` holds token counts, costs, session IDs, project paths and account emails. It never holds conversation content or credentials.
 
@@ -72,10 +74,12 @@ Everything is computed on your Mac. There is no server, no account and no teleme
 
 Undocumented endpoints can stop working at any time. When one does, that account shows the reason and everything else keeps working.
 
-**Other requests** are plain GETs with no credentials, cookies, account or usage data:
+**Other requests.** Except for `git fetch`, these are plain GETs with no credentials, cookies, account or usage data:
 
 - The [LiteLLM price list](https://github.com/BerriAI/litellm) on `raw.githubusercontent.com`, at most once a day and only when a model has no known price.
 - Status pages of the services you use, at most every 10 minutes: `status.claude.com`, `status.openai.com`, `www.githubstatus.com`, `status.x.ai` (Cursor and Grok), `status.kilo.ai`, `status.windsurf.com` and `status.opencode.ai`.
+
+- For builds made from source, `git fetch` in the source folder once an hour, using your own git sign-in. Release builds never do this.
 
 Redirects are never followed for quota or status requests. The bundled ccusage runs offline with telemetry disabled.
 

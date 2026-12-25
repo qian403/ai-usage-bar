@@ -5,6 +5,7 @@ import UsageCore
 struct SettingsView: View {
     @Environment(UsageModel.self) private var model
     @State private var launchesAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var hasCopied = false
 
     var body: some View {
         @Bindable var model = model
@@ -39,6 +40,17 @@ struct SettingsView: View {
                         }
                     }
                 }
+            }
+            Section {
+                Button(hasCopied ? loc("Copied") : loc("Copy diagnostics"), systemImage: hasCopied ? "checkmark" : "doc.on.doc") {
+                    Task {
+                        await model.copyDiagnostics(launchesAtLogin: launchesAtLogin)
+                        hasCopied = true
+                        try? await Task.sleep(for: .seconds(2))
+                        hasCopied = false
+                    }
+                }
+                .buttonStyle(.borderless)
             }
         }
         .formStyle(.grouped)

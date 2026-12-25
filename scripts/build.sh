@@ -48,6 +48,10 @@ if [ -n "${VERSION:-}" ]; then
     plutil -replace CFBundleShortVersionString -string "$VERSION" "$plist"
     plutil -replace CFBundleVersion -string "$VERSION" "$plist"
   done
+# 自己建置的版本記下原始碼的位置與 commit，選單裡的更新才知道從哪裡拉。
+elif commit=$(git rev-parse HEAD 2>/dev/null); then
+  plutil -insert SourceFolder -string "$PWD" "$app/Contents/Info.plist"
+  plutil -insert SourceCommit -string "$commit" "$app/Contents/Info.plist"
 fi
 codesign --force --sign "$identity" "$app/Contents/Helpers/"*
 # 小工具一定要在沙盒裡，系統才會載入。只准讀 status.json，不能連網。

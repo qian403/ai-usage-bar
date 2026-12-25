@@ -39,6 +39,37 @@ struct LoginIssueRow: View {
     }
 }
 
+/// 有新版時才出現，點了就更新並重開。
+struct UpdateRow: View {
+    @Environment(UsageModel.self) private var model
+
+    var body: some View {
+        switch model.update {
+        case .none: EmptyView()
+        case .available: button(loc("Update to the latest version"), icon: "arrow.down.circle")
+        case .installing(let progress):
+            HStack(spacing: 6) {
+                ProgressView(value: progress).progressViewStyle(.circular).controlSize(.mini).frame(width: 18)
+                Text(loc("Updating…")).foregroundStyle(.secondary)
+            }
+        case .failed(let reason):
+            button(loc("Update failed. Try again"), icon: "exclamationmark.triangle")
+            Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled).padding(.leading, 24).help(reason)
+        }
+    }
+
+    private func button(_ title: String, icon: String) -> some View {
+        Button { Task { await model.installUpdate() } } label: {
+            HStack(spacing: 6) {
+                Image(systemName: icon).foregroundStyle(icon == "arrow.down.circle" ? AnyShapeStyle(.tint) : AnyShapeStyle(.orange)).frame(width: 18)
+                Text(title)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 extension LoginIssue {
     var label: String { self == .needsLogin ? loc("Sign-in required") : loc("Access required") }
 }
