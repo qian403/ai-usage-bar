@@ -2,23 +2,6 @@ import Charts
 import SwiftUI
 import UsageCore
 
-enum Page: String, CaseIterable, Identifiable {
-    case overview, usage, heatmap, models, projects, efficiency, sessions, blocks, accounts, sources
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .overview: loc("Overview"); case .usage: loc("Usage"); case .heatmap: loc("Heatmap"); case .models: loc("Models"); case .projects: loc("Projects")
-        case .efficiency: loc("Efficiency"); case .sessions: loc("Sessions"); case .blocks: loc("5h windows"); case .accounts: loc("Account quotas"); case .sources: loc("Data sources")
-        }
-    }
-    var icon: String {
-        switch self {
-        case .overview: "square.grid.2x2"; case .usage: "chart.bar"; case .heatmap: "square.grid.4x3.fill"; case .models: "cpu"; case .projects: "folder"; case .efficiency: "speedometer"
-        case .sessions: "bubble.left.and.bubble.right"; case .blocks: "clock"; case .accounts: "person.crop.circle"; case .sources: "externaldrive"
-        }
-    }
-}
-
 /// 座標軸上的日期。
 func dateLabel(_ value: AxisValue, _ style: DateText) -> some AxisMark {
     AxisValueLabel { if let date = value.as(Date.self) { Text(date.text(style)) } }
@@ -39,8 +22,10 @@ struct StatsView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(Page.allCases, selection: Binding(get: { page }, set: { page = $0 ?? page })) {
-                Label($0.title, systemImage: $0.icon).tag($0)
+            // 上面的清單會佔滿剩下的高度，把設定推到最底部。
+            VStack(spacing: 0) {
+                sidebar(Page.statistics)
+                sidebar([.settings]).scrollDisabled(true).frame(height: 48)
             }
             .navigationSplitViewColumnWidth(170)
         } detail: {
@@ -51,9 +36,12 @@ struct StatsView: View {
         .task(id: Query(tool: tool, from: bounds.0, through: bounds.1, revision: model.revision)) {
             rows = model.snapshot.rows.filtered(tool: tool, from: bounds.0, through: bounds.1)
         }
-        // 視窗開著時才出現在 Dock 與 Cmd-Tab。
-        .onAppear { NSApp.setActivationPolicy(.regular); NSApp.activate() }
-        .onDisappear { NSApp.setActivationPolicy(.accessory) }
+    }
+
+    private func sidebar(_ pages: [Page]) -> some View {
+        List(pages, selection: Binding(get: { page }, set: { page = $0 ?? page })) {
+            Label($0.title, systemImage: $0.icon).tag($0)
+        }
     }
 
     private struct Query: Hashable { let tool: String?; let from, through: String; let revision: Int }
@@ -88,6 +76,7 @@ struct StatsView: View {
         })
         case .accounts: AccountsPage()
         case .sources: SourcesPage(rows: model.snapshot.rows)
+        case .settings: SettingsPage()
         }
     }
 
@@ -107,7 +96,7 @@ struct StatsView: View {
     }
 
     @ToolbarContentBuilder private var filters: some ToolbarContent {
-        if page != .sources && page != .accounts && page != .overview {
+        if page.isFilterable {
             ToolbarItemGroup {
                 Picker(loc("Tool"), selection: page == .blocks ? blockTool : $tool) {
                     Text(loc("All tools")).tag(String?.none)
@@ -125,7 +114,7 @@ struct StatsView: View {
                 }
             }
         }
-        if page != .accounts { ToolbarItem {
+        if page.isRescannable { ToolbarItem {
             if let progress = model.progress {
                 ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small).padding(.horizontal, 8).help("\(Int(progress * 100))%")
             } else {

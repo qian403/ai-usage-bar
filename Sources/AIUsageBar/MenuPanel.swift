@@ -43,9 +43,7 @@ struct MenuPanel: View {
                 UpdateRow()
                 ForEach(issues, id: \.self) { issue in
                     LoginIssueRow(issue: issue, names: model.names(of: model.accounts.filter { $0.loginIssue == issue })) {
-                        model.closeFloatingPanel()
-                        model.page = .accounts
-                        NotificationCenter.default.post(name: AppDelegate.reopened, object: nil)
+                        model.openStatistics(.accounts)
                     }
                 }
             }
@@ -56,10 +54,7 @@ struct MenuPanel: View {
 
     private var footer: some View {
         HStack {
-            Button(loc("Open statistics")) {
-                model.closeFloatingPanel()
-                NotificationCenter.default.post(name: AppDelegate.reopened, object: nil)
-            }
+            Button(loc("Open statistics")) { model.openStatistics() }
             Spacer()
             if model.isLoading {
                 if let progress = model.progress { ProgressView(value: progress).frame(width: 60) }
@@ -67,10 +62,7 @@ struct MenuPanel: View {
             } else if let error = model.error {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).help(error)
             }
-            Button(loc("Settings"), systemImage: "gearshape") {
-                model.closeFloatingPanel()
-                NotificationCenter.default.post(name: AppDelegate.openSettings, object: nil)
-            }
+            Button(loc("Settings"), systemImage: "gearshape") { model.openStatistics(.settings) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help(loc("Settings"))
             Button(loc("Quit"), systemImage: "power") { NSApp.terminate(nil) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help(loc("Quit"))

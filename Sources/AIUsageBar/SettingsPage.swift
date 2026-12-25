@@ -2,7 +2,7 @@ import ServiceManagement
 import SwiftUI
 import UsageCore
 
-struct SettingsView: View {
+struct SettingsPage: View {
     @Environment(UsageModel.self) private var model
     @State private var launchesAtLogin = SMAppService.mainApp.status == .enabled
     @State private var hasCopied = false
@@ -39,7 +39,8 @@ struct SettingsView: View {
                             Toggle(service.name, isOn: Binding(get: { selected.contains(service) }, set: { model.serviceSettings[service] = $0 }))
                         }
                     }
-                    .toggleStyle(.checkbox)
+                    // 勾選框的名稱也是用 LabeledContent 排的，不能拉開到兩端。
+                    .toggleStyle(.checkbox).labeledContentStyle(.automatic)
                 }
             }
             Section {
@@ -65,9 +66,45 @@ struct SettingsView: View {
                 .buttonStyle(.borderless)
             }
         }
-        .formStyle(.grouped)
-        .frame(width: 380)
-        .fixedSize()
-        .onAppear { NSApp.activate() }
+        .formStyle(.cards)
+    }
+}
+
+/// 和帳號額度頁一樣的卡片。系統的 grouped 樣式會限制寬度，左右對不齊其他頁。
+private struct CardFormStyle: FormStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(sections: configuration.content) { section in
+                    if !section.header.isEmpty { section.header.font(.headline).padding(.top, 8) }
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(section.content) { row in
+                            if row.id != section.content.first?.id { Divider() }
+                            row
+                        }
+                    }
+                    .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.quinary, in: .rect(cornerRadius: 10))
+                }
+            }
+            .padding(20)
+        }
+        .toggleStyle(RowToggleStyle()).labeledContentStyle(RowStyle())
+    }
+}
+private extension FormStyle where Self == CardFormStyle { static var cards: Self { Self() } }
+
+/// 名稱在左，控制項靠右。
+private struct RowStyle: LabeledContentStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack { configuration.label; Spacer(minLength: 12); configuration.content }
+    }
+}
+private struct RowToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack {
+            configuration.label.accessibilityHidden(true)
+            Spacer(minLength: 12)
+            Toggle(isOn: configuration.$isOn) { configuration.label }.labelsHidden().toggleStyle(.switch).controlSize(.mini)
+        }
     }
 }

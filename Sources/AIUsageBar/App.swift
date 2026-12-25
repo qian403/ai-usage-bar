@@ -18,30 +18,41 @@ struct AIUsageBarApp: App {
 
         Window(loc("Usage statistics"), id: "stats") {
             StatsView().environment(model).localized(model.language)
+                // 視窗開著時才出現在 Dock 與 Cmd-Tab。放在 localized 外面，換語言重建內容時才不會觸發。
+                .onAppear { NSApp.setActivationPolicy(.regular); NSApp.activate() }
+                .onDisappear { NSApp.setActivationPolicy(.accessory) }
         }
         .defaultSize(width: 1080, height: 780)
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-
-        Settings { SettingsView().environment(model).localized(model.language) }
+        .commands {
+            CommandGroup(replacing: .appSettings) { SettingsCommand(model: model) }
+        }
     }
 }
 
 /// 圖示可能被 macOS 收進選單列的溢出區，所以再開一次 app 就直接打開統計視窗。
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    static let reopened = Notification.Name("reopened")
     /// 浮動面板不在 SwiftUI 的 scene 裡，開視窗都轉由選單列圖示代勞。
-    static let openSettings = Notification.Name("openSettings")
+    static let reopened = Notification.Name("reopened")
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { NotificationCenter.default.post(name: Self.reopened, object: nil) }
         return true
     }
 }
 
+/// 選單裡的「設定…」。讀取語言，換語言時才會跟著更新。
+private struct SettingsCommand: View {
+    let model: UsageModel
+    var body: some View {
+        let _ = model.language
+        Button(loc("Settings…")) { model.openStatistics(.settings) }.keyboardShortcut(",")
+    }
+}
+
 private struct MenuLabel: View {
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.openSettings) private var openSettings
     let title: String
     var body: some View {
         HStack {
@@ -50,10 +61,6 @@ private struct MenuLabel: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.reopened)) { _ in
             openWindow(id: "stats")
-            NSApp.activate()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.openSettings)) { _ in
-            openSettings()
             NSApp.activate()
         }
     }
@@ -234,7 +241,15 @@ final class UsageModel {
             floatingPanel.toggle(MenuPanel().environment(self).localized(language))
         }
     }
-    func closeFloatingPanel() { floatingPanel.close() }
+
+    // MARK: 視窗
+
+    /// 打開統計視窗；沒有指定頁面就留在原本那頁。
+    func openStatistics(_ requested: Page? = nil) {
+        floatingPanel.close()
+        page = .opening(requested, from: page)
+        NotificationCenter.default.post(name: AppDelegate.reopened, object: nil)
+    }
 
     // MARK: 帳號
 
