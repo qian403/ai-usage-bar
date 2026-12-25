@@ -19,7 +19,8 @@ import Testing
         report.rows = [UsageRow(day: "2026-12-20", tool: "claude", session: "0b5d-session", model: "m", project: "/Users/alice/Work/moonshot", tokens: Tokens(input: 1), cost: 1, lastActivity: now)]
         report.privateNames = ["公司帳號"]
         report.services = [.claude, .github]
-        report.events = [ServiceEvent(service: .claude, level: .degraded, title: "Elevated errors")]
+        report.serviceReports = [ServiceReport(service: .claude, state: .event(ServiceEvent(service: .claude, level: .degraded, title: "Elevated errors")), checkedAt: now),
+                                 ServiceReport(service: .github, state: .normal, checkedAt: now)]
         report.settings = [("hide personal info", true)]
         var log = ErrorLog()
         for message in errors { log.add(message, from: "usage", at: now) }
@@ -42,9 +43,33 @@ import Testing
             return report.text(at: Self.now, installed: [])
         }
         let some = text { $0[.github] = false; $0[.windsurf] = true }
-        #expect(some.contains("Services\n- claude: no known incident\n- github: not monitored\n- windsurf: no known incident\n\n"), "\(some)")
+        #expect(some.contains("Services\n- claude: not checked yet\n- github: not monitored\n- windsurf: not checked yet\n\n"), "\(some)")
         let off = text { $0.isOn = false }
         #expect(off.contains("Services\n- monitoring off\n\n"), "\(off)")
+    }
+
+    /// 讀不到或還沒讀的服務不能寫成沒有事件。
+    @Test func servicesSayWhenTheyCouldNotBeChecked() {
+        var report = Diagnostics()
+        report.services = [.claude, .openAI, .github, .cursor, .kilo]
+        report.privateNames = ["moonshot"]
+        report.serviceReports = [
+            ServiceReport(service: .claude, state: .event(ServiceEvent(service: .claude, level: .outage, title: "Down")), checkedAt: Self.now, failure: "HTTP 503"),
+            ServiceReport(service: .openAI, state: .normal, checkedAt: Self.now),
+            ServiceReport(service: .github, state: .failed, checkedAt: nil, failure: "proxy moonshot refused https://alice:pa55@proxy.example/x token=abc123"),
+            ServiceReport(service: .cursor, state: .pending, checkedAt: nil),
+        ]
+        let text = report.text(at: Self.now, installed: [])
+        #expect(text.contains("""
+            Services
+            - claude: outage, check failed (HTTP 503), last checked 2027-01-15T08:00:00Z
+            - openAI: no known incident
+            - github: check failed (proxy ••• refused https://proxy.example/… token •••), last checked never
+            - cursor: not checked yet
+            - kilo: not checked yet
+
+            """), "\(text)")
+        for secret in ["moonshot", "alice", "pa55", "abc123"] { #expect(!text.contains(secret)) }
     }
 
     @Test(arguments: [

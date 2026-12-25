@@ -23,7 +23,7 @@ public struct Diagnostics: Sendable {
     /// 這台 Mac 用得到的服務。
     public var services: Set<Service> = []
     public var serviceSettings = ServiceSettings()
-    public var events: [ServiceEvent] = []
+    public var serviceReports: [ServiceReport] = []
     public var errors: [ErrorLog.Entry] = []
     public var settings: [(name: String, isOn: Bool)] = []
     /// 自訂的帳號名稱等，只用來遮蔽。
@@ -59,13 +59,25 @@ public struct Diagnostics: Sendable {
         if !serviceSettings.isOn { lines.append("- monitoring off") }
         for service in Service.allCases where serviceSettings.isOn && (watched.contains(service) || services.contains(service)) {
             guard watched.contains(service) else { lines.append("- \(service.rawValue): not monitored"); continue }
-            lines.append("- \(service.rawValue): \(events.first { $0.service == service }.map { "\($0.level)" } ?? "no known incident")")
+            lines.append("- \(service.rawValue): \(serviceReports.first { $0.service == service }.map { Self.describe($0, redactor) } ?? "not checked yet")")
         }
 
         lines += ["", "Settings"] + settings.map { "- \($0.name): \($0.isOn ? "on" : "off")" }
         lines += ["", "Recent errors"] + errors.map { "- \(Self.stamp($0.date)) \($0.source): \(redactor.clean($0.message))" }
         if errors.isEmpty { lines.append("- none") }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// 狀態和畫面一致。失敗原因可能來自系統或網路，要先遮蔽。
+    private static func describe(_ report: ServiceReport, _ redactor: Redactor) -> String {
+        let state: String? = switch report.state {
+        case .normal: "no known incident"
+        case .event(let event): "\(event.level)"
+        case .failed: nil
+        case .pending: "not checked yet"
+        }
+        let failure = report.failure.map { "check failed (\(redactor.clean($0))), last checked \(stamp(report.checkedAt))" }
+        return [state, failure].compactMap(\.self).joined(separator: ", ")
     }
 
     private var names: [String] {

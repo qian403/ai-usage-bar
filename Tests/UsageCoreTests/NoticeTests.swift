@@ -156,15 +156,22 @@ import Testing
         await sites.set(.kilo, Data("<html>".utf8))
         await store.refresh(services, at: now)
         #expect(await store.reports(of: services, at: now).map(\.state) == [.normal, .normal, .failed])
+        #expect(await store.reports(of: services, at: now).map(\.failure) == [nil, nil, "unrecognized format"])
         // 原本正常、後來讀不到的，保留上次成功的時間。
         await sites.set(.github, nil)
         await store.refresh(services, at: now + 600)
         let reports = await store.reports(of: services, at: now + 600), summary = ServiceSummary(reports)
-        #expect(reports.map(\.state) == [.normal, .failed, .failed] && reports.map(\.checkedAt) == [now + 600, now, nil])
+        #expect(reports.map(\.state) == [.normal, .failed, .failed] && reports.map(\.checkedAt) == [now + 600, now, nil] && reports[1].failure == "HTTP 500")
         #expect((summary.normal, summary.failed) == (1, 2) && summary.checkedAt == now + 600)
         await sites.set(.github, fine)
         await store.refresh(services, at: now + 1200)
-        #expect(await store.reports(of: [.github], at: now + 1200) == [ServiceReport(service: .github, state: .normal, checkedAt: now + 1200, isFailing: false)])
+        #expect(await store.reports(of: [.github], at: now + 1200) == [ServiceReport(service: .github, state: .normal, checkedAt: now + 1200)])
+    }
+    @Test func keepsTheReasonWhenTheConnectionFails() async {
+        let store = ServiceStatusStore { _ in throw URLError(.notConnectedToInternet) }
+        await store.refresh([.claude], at: now)
+        let report = await store.reports(of: [.claude], at: now)[0]
+        #expect(report.state == .failed && report.failure == URLError(.notConnectedToInternet).localizedDescription)
     }
     @Test func summaryDuringAnIncident() async {
         let sites = Sites(), store = ServiceStatusStore { await sites.answer($0) }, services: Set<Service> = [.claude, .github]

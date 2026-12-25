@@ -327,7 +327,7 @@ final class UsageModel {
         report.commit = (info["SourceCommit"] as? String).map { String($0.prefix(7)) }
         report.system = ProcessInfo.processInfo.operatingSystemVersionString.replacing("Version ", with: "")
         report.language = language ?? "system"
-        (report.updatedAt, report.rows, report.accounts, report.events, report.errors) = (updatedAt, snapshot.rows, accounts, serviceEvents, errors.entries)
+        (report.updatedAt, report.rows, report.accounts, report.serviceReports, report.errors) = (updatedAt, snapshot.rows, accounts, serviceReports, errors.entries)
         (report.services, report.serviceSettings) = (usedServices, serviceSettings)
         report.privateNames = Array(accountNames.values)
         report.settings = [("launch at login", launchesAtLogin), ("hide personal info", isPrivate), ("quota notifications", isNotifying), ("sign-in notifications", isNotifyingLogins),
