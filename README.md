@@ -1,6 +1,6 @@
 # AI Usage Bar
 
-macOS 選單列的 AI 工具用量儀表板。選單列顯示 Claude Code 目前 5h 區間的估算費用，點開看今天與全部時間的用量，統計視窗看全部時間總計、歷史、模型、專案與工作階段。
+macOS 選單列的 AI 工具用量儀表板。選單列顯示 Claude 5h 額度的已用百分比，點開看今天與全部時間的用量，統計視窗看全部時間總計、歷史、模型、專案與工作階段。
 
 ## 建置與啟動
 
@@ -22,6 +22,7 @@ open "build/AI Usage Bar.app"
 - `ToolAdapter`（`Sources/UsageCore/Adapters.swift`）：每個工具一個，說明資料位置、session 屬於哪個專案。ccusage 不支援的 VS Code Chat 在這裡自行解析。
 - `ClaudeArchive`：Claude Code 紀錄的精簡副本，只有用量欄位。Claude Code 會把同一則回應寫進多個 session 檔，直接用 ccusage 會重複計算；副本統一了 id 才交給 ccusage，所以有些日子會比 `ccusage daily` 低。副本也保留已被刪除的 session 的用量。
 - `UsageStore`：以「天、工具、session、模型」為單位快取。更新時只重讀最近一天。
+- `OrcaQuota`：官方額度百分比，唯讀 Orca 的 `orca-usage-readings.json`。這是 Orca 的內部檔案，格式不符就不顯示；Codex 另有自己紀錄裡的快照，取較新的。沒有 Claude 5h 額度時，選單列標題退回估算費用。
 - 更新由 FSEvents 觸發，最多每 60 秒一次。
 
 費用是用公開 API 價格換算的估計值，不是訂閱帳單。`+` 表示有模型查不到公開價格，`—` 表示完全沒有價格。

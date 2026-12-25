@@ -171,3 +171,53 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect([0, 780, 7_980, 270_000].map(shortDuration) == ["0m", "13m", "2h 13m", "3d 3h"])
     }
 }
+
+@Suite struct Quotas {
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+    private func parse(_ series: String, version: Int = 1) -> [ToolQuota] {
+        OrcaQuota.parse(Data("{\"version\":\(version),\"series\":{\(series)}}".utf8), now: now)
+    }
+    private func line(_ key: String, _ minutes: Int, _ point: String) -> String {
+        "\"local|\(key)\":{\"windowMinutes\":\(minutes),\"points\":[[1,99,2],\(point)]}"
+    }
+
+    @Test func usesLastPointAndNewestReadPerTool() throws {
+        let quotas = parse([line("claude|default|session", 300, "[999000,12,1010000]"),
+                            line("claude|default|weekly", 10080, "[900000,54,1200000]"),
+                            line("copilot|default|Chat", 43200, "[999000,1,1200000]")].joined(separator: ","))
+        #expect(quotas.map(\.tool) == ["claude"])
+        #expect(quotas[0].windows.map(\.name) == ["5h", "每週"] && quotas[0].windows.map(\.usedPercent) == [12, 54])
+        #expect(quotas[0].updatedAt == Date(timeIntervalSince1970: 999_000))
+        #expect(quotas.claudeFiveHour(at: now) == 12)
+    }
+    @Test func hidesExpiredWindowsAndMarksOldReadings() {
+        let quotas = parse([line("claude|default|session", 300, "[980000,80,995000]"),
+                            line("claude|default|weekly", 10080, "[900000,54,1200000]")].joined(separator: ","))
+        #expect(quotas.current(at: now)[0].windows.map(\.name) == ["每週"])
+        #expect(quotas.claudeFiveHour(at: now) == nil)
+        #expect(!quotas[0].isStale(at: now) && quotas[0].isStale(at: now + 86_400))
+        #expect(quotas.current(at: now + 300_000).isEmpty)
+    }
+    @Test(arguments: ["[999000,101,1010000]", "[999000,-1,1010000]", "[999000,\"12\",1010000]", "[999000,12,null]", "[999000,12]",
+                      "{\"t\":1}", "[999000,12,9000000]", "[2000000,12,2010000]", "[999000,12,998000]"])
+    func rejectsUnexpectedValues(point: String) {
+        #expect(parse(line("claude|default|session", 300, point)).isEmpty)
+    }
+    @Test func rejectsUnknownFormats() {
+        let good = line("claude|default|session", 300, "[999000,12,1010000]")
+        #expect(!parse(good).isEmpty)
+        #expect(parse(good, version: 2).isEmpty)
+        #expect(parse(line("claude|default|session", 60, "[999000,12,1010000]")).isEmpty)
+        #expect(OrcaQuota.parse(Data("{".utf8), now: now).isEmpty && OrcaQuota.parse(Data(), now: now).isEmpty)
+        #expect(OrcaQuota.parse(Data(#"{"version":1,"series":[]}"#.utf8), now: now).isEmpty)
+    }
+    @Test func newerCodexSourceWins() {
+        let orca = parse(line("codex|default|weekly", 10080, "[999000,14,1200000]"))
+        func own(_ read: Double) -> [RateLimit] {
+            [RateLimit(windowMinutes: 10080, usedPercent: 1, resetsAt: Date(timeIntervalSince1970: 1_200_000), observedAt: Date(timeIntervalSince1970: read))]
+        }
+        #expect(orca.merging(codex: own(998_000)) == orca)
+        #expect(orca.merging(codex: own(999_500))[0].windows[0].usedPercent == 1)
+        #expect(orca.merging(codex: []) == orca)
+    }
+}

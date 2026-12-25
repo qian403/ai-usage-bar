@@ -12,12 +12,10 @@ struct MenuPanel: View {
                     BlockSection(block: block, now: context.date)
                     Divider()
                 }
+                let quotas = model.quotas.current(at: context.date)
+                ForEach(quotas) { QuotaSection(quota: $0, now: context.date) }
+                if !quotas.isEmpty { Divider() }
                 TodaySection(rows: model.today, lifetime: model.snapshot.rows.total())
-                let limits = model.snapshot.codexLimits.filter { $0.resetsAt > context.date }
-                if !limits.isEmpty {
-                    Divider()
-                    LimitSection(limits: limits)
-                }
                 Divider()
                 footer
             }
@@ -124,25 +122,32 @@ private struct TodaySection: View {
     }
 }
 
-private struct LimitSection: View {
-    let limits: [RateLimit]
+private struct QuotaSection: View {
+    let quota: ToolQuota
+    let now: Date
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Codex 額度")
+                Text("\(toolName(quota.tool)) 額度")
                 Spacer()
-                Text(limits[0].observedAt, format: .stamp)
+                Text("\(shortDuration(now.timeIntervalSince(quota.updatedAt))) 前更新")
             }
             .font(.caption).foregroundStyle(.secondary)
-            ForEach(limits) { limit in
-                HStack {
-                    Text(limit.windowMinutes == 10080 ? "每週" : "\(limit.windowMinutes / 60)h").frame(width: 48, alignment: .leading)
-                    ProgressView(value: min(100, limit.usedPercent), total: 100).tint(Palette.tool("codex"))
-                    Text("\(Int(limit.usedPercent))%").monospacedDigit().frame(width: 40, alignment: .trailing)
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                ForEach(quota.windows) { window in
+                    GridRow {
+                        Text(window.name).frame(width: 82, alignment: .leading)
+                        ProgressView(value: window.usedPercent, total: 100).tint(Palette.tool(quota.tool))
+                        Text("\(Int(window.usedPercent.rounded()))%").frame(width: 40, alignment: .trailing)
+                        Label(shortDuration(window.resetsAt.timeIntervalSince(now)), systemImage: "arrow.counterclockwise")
+                            .labelStyle(.titleAndIcon).font(.caption).foregroundStyle(.secondary)
+                            .frame(width: 66, alignment: .trailing).help("重置")
+                    }
                 }
-                .help("\(limit.resetsAt.countdown) 後重置")
             }
+            .lineLimit(1).monospacedDigit()
+            .opacity(quota.isStale(at: now) ? 0.45 : 1)
         }
     }
 }

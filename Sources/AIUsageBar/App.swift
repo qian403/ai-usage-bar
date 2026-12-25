@@ -27,6 +27,8 @@ struct AIUsageBarApp: App {
 @MainActor @Observable
 final class UsageModel {
     private(set) var snapshot = Snapshot()
+    private(set) var quotas: [ToolQuota] = []
+    private(set) var menuTitle = "—"
     private(set) var isLoading = false
     private(set) var progress: Double?
     private(set) var error: String?
@@ -36,6 +38,8 @@ final class UsageModel {
 
     @ObservationIgnored private let store: UsageStore
     @ObservationIgnored private var watcher: Watcher?
+    @ObservationIgnored private var orcaQuotas: [ToolQuota] = []
+    @ObservationIgnored private var quotaFileDate: Date?
     @ObservationIgnored private var scheduled: Task<Void, Never>?
     private let interval: TimeInterval = 60
 
@@ -51,8 +55,28 @@ final class UsageModel {
         Task {
             snapshot = await store.load()
             revision += 1
+            updateQuotas()
             await refresh()
         }
+        // 額度檔很小，而且標題會隨區間重置改變，所以每分鐘看一次；檔案沒變就不重讀。
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
+                self?.updateQuotas()
+            }
+        }
+    }
+
+    private func updateQuotas() {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: OrcaQuota.file.path))?[.modificationDate] as? Date
+        if modified != quotaFileDate {
+            quotaFileDate = modified
+            orcaQuotas = (try? Data(contentsOf: OrcaQuota.file)).map { OrcaQuota.parse($0) } ?? []
+        }
+        let merged = orcaQuotas.merging(codex: snapshot.codexLimits)
+        if merged != quotas { quotas = merged }
+        let title = title(at: Date())
+        if title != menuTitle { menuTitle = title }
     }
 
     var today: [UsageRow] {
@@ -60,8 +84,9 @@ final class UsageModel {
         return snapshot.rows.filter { $0.day == day }
     }
 
-    var menuTitle: String {
-        if let block = snapshot.currentBlock(at: Date()) { return block.costUSD.money }
+    private func title(at now: Date) -> String {
+        if let used = quotas.claudeFiveHour(at: now) { return "5h \(Int(used.rounded()))%" }
+        if let block = snapshot.currentBlock(at: now) { return block.costUSD.money }
         return today.total().cost.money
     }
 
@@ -79,7 +104,10 @@ final class UsageModel {
     func refresh(full: Bool = false) async {
         guard !isLoading else { return }
         isLoading = true
-        defer { (isLoading, progress, updatedAt) = (false, nil, Date()) }
+        defer {
+            (isLoading, progress, updatedAt) = (false, nil, Date())
+            updateQuotas()
+        }
         do {
             snapshot = try await store.refresh(full: full) { value, partial in
                 Task { @MainActor in
