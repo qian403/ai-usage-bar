@@ -98,7 +98,7 @@ private struct AccountCard: View {
                 .foregroundStyle(Palette.slots[0])
                 .chartYScale(domain: 0...100)
                 .chartYAxis { AxisMarks(values: [0, 50, 100]) { value in AxisGridLine(); AxisValueLabel { Text("\(value.as(Int.self) ?? 0)%") } } }
-                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) { _ in AxisValueLabel(format: .dateTime.month(.defaultDigits).day()) } }
+                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 5)) { dateLabel($0, .day) } }
                 .frame(height: 70)
                 .accessibilityLabel(loc("Weekly quota history"))
             }
@@ -142,7 +142,7 @@ private struct AccountCard: View {
     }
     private var oldLogin: String {
         guard account.meters.isEmpty, let date = account.loginUpdatedAt, now.timeIntervalSince(date) > 30 * 86_400 else { return "" }
-        return loc("Last sign-in %@", date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).locale(Localization.locale)))
+        return loc("Last sign-in %@", date.text(.date))
     }
 
     private func sourceText(_ date: Date) -> String { "\(account.source.label) · " + loc("%@ ago", shortDuration(now.timeIntervalSince(date))) }

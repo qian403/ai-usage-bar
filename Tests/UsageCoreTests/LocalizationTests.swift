@@ -65,21 +65,39 @@ import Testing
     /// 系統設成 12 小時制時，下午的時間也不能寫成上午。
     @Test(arguments: ["en", "zh-Hant", "zh-Hans", "ja", "ko"]) func timesUse24Hours(code: String) {
         for system in ["en_US", "zh_TW", "ko_KR", "ja_JP"] {
-            var parts = Locale.Components(identifier: system)
-            parts.hourCycle = .oneToTwelve
-            let locale = Localization.locale(for: code, current: Locale(components: parts)), day = Day.date("2026-06-15")
+            let locale = Localization.locale(for: code, current: twelveHour(system)), day = Day.date("2026-06-15")
             for (hour, text) in [(0.0, "00:05"), (9, "09:05"), (12, "12:05"), (13, "13:05"), (23, "23:05")] {
                 let date = day + hour * 3600 + 300
-                #expect(date.formatted(.clock.locale(locale)) == text && date.formatted(.stamp.locale(locale)).hasSuffix(text), "\(system) \(text)")
+                #expect(date.text(.clock, locale: locale) == text && date.text(.stamp, locale: locale).hasSuffix(text), "\(system) \(text)")
             }
         }
     }
-    /// 座標軸用系統的時制，不理會畫面的 locale；其他地方的時間都用共用的格式。
-    @Test func timesUseTheSharedFormats() {
-        for (name, text) in sources {
-            for line in text.split(separator: "\n") where !line.contains("static var ") {
-                #expect(!line.contains(".hour(.") && !line.contains("timeStyle") && !line.contains("time: ."), "\(name)：\(line)")
-                #expect(!(line.contains("AxisValueLabel(format:") && (line.contains(".stamp") || line.contains(".clock"))), "\(name)：\(line)")
+    private func twelveHour(_ system: String) -> Locale {
+        var parts = Locale.Components(identifier: system)
+        parts.hourCycle = .oneToTwelve
+        return Locale(components: parts)
+    }
+    /// 系統是另一種語言時，日期仍照 app 選的語言寫。
+    @Test(arguments: [
+        ("zh_TW", "en", ["06/05, 13:05", "13:05", "6/5", "06/05", "06/05/2026", "06/2026", "Jun"]),
+        ("en_US", "zh-Hant", ["06/05 13:05", "13:05", "6/5", "06/05", "2026/06/05", "2026/06", "6月"]),
+        ("ko_KR", "ja", ["06/05 13:05", "13:05", "6/5", "06/05", "2026/06/05", "2026/06", "6月"]),
+        ("zh_TW", "ko", ["06. 05. 13:05", "13:05", "6. 5.", "06. 05.", "2026. 06. 05.", "2026. 6.", "6월"]),
+        ("en_GB", "zh-Hans", ["06/05 13:05", "13:05", "6/5", "06/05", "2026/06/05", "2026年6月", "6月"]),
+        // 語言和系統相同時，沿用系統地區的寫法。
+        ("en_GB", "en", ["05/06, 13:05", "13:05", "05/06", "05/06", "05/06/2026", "06/2026", "Jun"]),
+    ]) func datesFollowTheAppLanguage(system: String, code: String, expected: [String]) {
+        let date = Day.date("2026-06-05") + 13 * 3600 + 300, locale = Localization.locale(for: code, current: twelveHour(system))
+        // 有些語言在日期和時間之間用窄空格。
+        #expect(DateText.allCases.map { date.text($0, locale: locale).replacing(/\s/, with: " ") } == expected)
+    }
+    /// 日期與時間都要經過 `Date.text`，否則會變成系統的寫法。
+    @Test func datesUseTheSharedText() {
+        for (name, text) in sources where !["Localization.swift", "Diagnostics.swift"].contains(name) {
+            for line in text.split(separator: "\n") {
+                for banned in [".dateTime", "FormatStyle.date", "Date.FormatStyle(", "DateFormatter", "AxisValueLabel(format:", "style: .date", "style: .time", "style: .relative", "style: .timer", "formatted(date:"] {
+                    #expect(!line.contains(banned), "\(name)：\(line)")
+                }
             }
         }
     }

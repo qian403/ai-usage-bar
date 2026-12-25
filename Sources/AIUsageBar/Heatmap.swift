@@ -86,7 +86,7 @@ struct DailyHeatmap: View {
         let shown = weeks.joined().compactMap { days[$0] }, scale = HeatScale(shown.map { $0.value(metric) })
         let total = shown.reduce(DayUse()) { DayUse(tokens: $0.tokens + $1.tokens, cost: $0.cost + $1.cost) }
         VStack(alignment: .leading, spacing: 10) {
-            HeatmapHeader(title: title, reading: hovered.map { "\($0) · \((days[$0] ?? DayUse()).text)" } ?? total.text)
+            HeatmapHeader(title: title, reading: hovered.map { "\(Day.date($0).text(.date)) · \((days[$0] ?? DayUse()).text)" } ?? total.text)
             Canvas { context, _ in
                 for (row, name) in Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols).enumerated() where [0, 2, 4].contains(row) {
                     context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.labels + pitch * (Double(row) + 0.5)))
@@ -97,7 +97,7 @@ struct DailyHeatmap: View {
                     if let first = week.first(where: { $0.hasSuffix("-01") }) ?? (column == 0 ? week.first : nil), x - lastLabel > 34, x < width - 24 {
                         // 第一欄若緊接著下個月，讓給下個月標。
                         if column > 0 || !weeks.dropFirst().prefix(2).joined().contains(where: { $0.hasSuffix("-01") }) {
-                            context.draw(Text(Day.date(first).formatted(.dateTime.month(.abbreviated).locale(Localization.locale))).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: x, y: 5), anchor: .leading)
+                            context.draw(Text(Day.date(first).text(.month)).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: x, y: 5), anchor: .leading)
                             lastLabel = x
                         }
                     }
@@ -119,7 +119,7 @@ struct DailyHeatmap: View {
             }
             .accessibilityLabel(title).accessibilityValue(total.text)
             .accessibilityChildren {
-                ForEach(weeks.joined().filter { days[$0] != nil }, id: \.self) { Text($0).accessibilityValue(days[$0]!.text) }
+                ForEach(weeks.joined().filter { days[$0] != nil }, id: \.self) { Text(Day.date($0).text(.date)).accessibilityValue(days[$0]!.text) }
             }
         }
     }

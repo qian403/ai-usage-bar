@@ -19,6 +19,11 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
+/// 座標軸上的日期。
+func dateLabel(_ value: AxisValue, _ style: DateText) -> some AxisMark {
+    AxisValueLabel { if let date = value.as(Date.self) { Text(date.text(style)) } }
+}
+
 /// 工具列的範圍選單。nil 是自訂日期。
 private let pickerSpans: [DateSpan] = [.today, .d3, .d7, .d30, .d90, .all]
 
@@ -62,8 +67,7 @@ struct StatsView: View {
     private var blockTool: Binding<String?> { Binding { tool.flatMap { blockTools.contains($0) ? $0 : nil } } set: { tool = $0 } }
 
     private var dates: String {
-        let style = Date.FormatStyle.dateTime.year().month(.twoDigits).day(.twoDigits).locale(Localization.locale)
-        return Day.key(from) == Day.key(through) ? from.formatted(style) : "\(from.formatted(style)) – \(through.formatted(style))"
+        Day.key(from) == Day.key(through) ? from.text(.date) : "\(from.text(.date)) – \(through.text(.date))"
     }
     /// 目前篩選的名稱，例如「30d · Codex」。
     private var scope: String {
@@ -154,7 +158,8 @@ private struct UsagePage: View {
     /// 換日期後，新的還沒算好以前不顯示上一個日期的。
     private var slots: [HourSlot]? { hours.flatMap { $0.day == day ? $0.slots : nil } }
     private func items(_ tool: String?) -> [Summary] {
-        day == nil ? rows.filter { tool == nil || $0.tool == tool }.by(period) : (slots ?? []).byHour(tool: tool)
+        guard day == nil else { return (slots ?? []).byHour(tool: tool) }
+        return rows.filter { tool == nil || $0.tool == tool }.by(period).map { var item = $0; item.label = Day.date(item.id).text(period == .month ? .yearMonth : .date); return item }
     }
     private func date(_ item: Summary) -> Date {
         day == nil ? Day.date(item.id) : slots?.first { $0.id == item.id }?.middle ?? .distantPast
@@ -196,7 +201,7 @@ private struct UsagePage: View {
                     if let failure { Text(failure).foregroundStyle(.secondary) } else { ProgressView() }
                 }
             }
-            SummaryTable(items: table, title: day == nil ? loc("Date") : loc("Hour"), order: [KeyPathComparator(\.id, order: .reverse)])
+            SummaryTable(items: table, title: day == nil ? loc("Date") : loc("Hour"), sortKey: \.id, order: [KeyPathComparator(\.id, order: .reverse)])
         }
         .padding([.horizontal, .top], 20)
         .task(id: Query(day: day, revision: model.revision)) {
@@ -278,13 +283,13 @@ private struct UsagePage: View {
                 }
             } else if period != .day {
                 let step = max(1, table.count / 8)
-                AxisMarks(values: stride(from: 0, to: table.count, by: step).map { Day.date(table[$0].id) }) { _ in
-                    AxisValueLabel(format: dayFormat(table))
+                AxisMarks(values: stride(from: 0, to: table.count, by: step).map { Day.date(table[$0].id) }) {
+                    dateLabel($0, dayFormat(table))
                 }
             } else {
-                AxisMarks { _ in
+                AxisMarks {
                     AxisGridLine()
-                    AxisValueLabel(format: dayFormat(table))
+                    dateLabel($0, dayFormat(table))
                 }
             }
         }
@@ -297,10 +302,10 @@ private struct UsagePage: View {
     }
 
     /// 範圍長到會跨年時改標年月，避免同樣的月日分不清是哪一年。
-    private func dayFormat(_ table: [Summary]) -> Date.FormatStyle {
-        guard let first = table.last?.id, let last = table.first?.id else { return .dateTime }
+    private func dayFormat(_ table: [Summary]) -> DateText {
+        guard let first = table.last?.id, let last = table.first?.id else { return .day }
         let isLong = Day.date(last).timeIntervalSince(Day.date(first)) > 200 * 86_400
-        return period == .month || isLong ? .dateTime.year().month(.twoDigits) : .dateTime.month(.defaultDigits).day()
+        return period == .month || isLong ? .yearMonth : .day
     }
 
     private func text(_ value: Double) -> String { metric == .cost ? value.money : Int(value).compact }
@@ -356,11 +361,13 @@ private struct SummaryTable: View {
     let items: [Summary]
     let title: String
     let isSession: Bool
+    /// 日期與時段依代號排，文字的寫法隨語言不同，排出來的順序不對。
+    let sortKey: KeyPath<Summary, String> & Sendable
     @State private var order: [KeyPathComparator<Summary>]
     @State private var isNarrow = false
 
-    init(items: [Summary], title: String, isSession: Bool = false, order: [KeyPathComparator<Summary>]? = nil) {
-        (self.items, self.title, self.isSession) = (items, title, isSession)
+    init(items: [Summary], title: String, isSession: Bool = false, sortKey: KeyPath<Summary, String> & Sendable = \.label, order: [KeyPathComparator<Summary>]? = nil) {
+        (self.items, self.title, self.isSession, self.sortKey) = (items, title, isSession, sortKey)
         let standard = isSession ? KeyPathComparator(\Summary.activity, order: .reverse) : KeyPathComparator(\Summary.cost, order: .reverse)
         _order = State(initialValue: order ?? [standard])
     }
@@ -370,7 +377,7 @@ private struct SummaryTable: View {
         Table(items.sorted(using: order), sortOrder: $order) {
             if isSession {
                 TableColumn(loc("Last active"), value: \.activity) { item in
-                    if let date = item.lastActivity { Text(date, format: .stamp).monospacedDigit() }
+                    if let date = item.lastActivity { Text(date.text(.stamp)).monospacedDigit() }
                 }.width(min: 86, ideal: 86, max: 110)
                 TableColumn(loc("Tool"), value: \.label) { item in
                     HStack(spacing: 6) {
@@ -380,7 +387,7 @@ private struct SummaryTable: View {
                 }.width(min: 104, ideal: 104, max: 130)
                 TableColumn(loc("Project")) { Text($0.project ?? loc("Unknown")).lineLimit(1).truncationMode(.middle).help($0.project ?? $0.label) }.width(min: 110, ideal: 110)
             } else {
-                TableColumn(title, value: \.label) { Text($0.label).lineLimit(1).truncationMode($0.truncation).help($0.label) }.width(min: 150, ideal: 150)
+                TableColumn(title, value: sortKey) { Text($0.label).lineLimit(1).truncationMode($0.truncation).help($0.label) }.width(min: 150, ideal: 150)
             }
             number("Input", \.tokens.input)
             number("Output", \.tokens.output)
@@ -426,7 +433,7 @@ private struct BlocksPage: View {
             .chartForegroundStyleScale(domain: shown + (hasUnknown ? [""] : []),
                                        range: shown.map { Palette.accounts[ids.firstIndex(of: $0)! % Palette.accounts.count] } + (hasUnknown ? [.gray] : []))
             .chartLegend(.hidden)
-            .chartXAxis { AxisMarks { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.month(.defaultDigits).day()) } }
+            .chartXAxis { AxisMarks { AxisGridLine(); dateLabel($0, .day) } }
             .chartYAxis { AxisMarks { value in AxisGridLine(); AxisValueLabel { Text((value.as(Double.self) ?? 0).axisMoney) } } }
             .frame(height: 230)
             Table(blocks.reversed()) {
@@ -439,11 +446,11 @@ private struct BlocksPage: View {
                 TableColumn(loc("Tool")) { Text(toolName($0.tool ?? "claude")) }.width(min: 80, ideal: 85)
                 TableColumn(loc("Start")) { block in
                     HStack {
-                        Text(block.startTime, format: .stamp).monospacedDigit()
+                        Text(block.startTime.text(.stamp)).monospacedDigit()
                         if block.isCurrent(at: .now) { Text(loc("In progress")).font(.caption).foregroundStyle(.secondary) }
                     }
                 }.width(min: 135, ideal: 158)
-                TableColumn(loc("End")) { Text($0.endTime, format: .stamp).monospacedDigit() }.width(min: 85, ideal: 90)
+                TableColumn(loc("End")) { Text($0.endTime.text(.stamp)).monospacedDigit() }.width(min: 85, ideal: 90)
                 TableColumn("Tokens") { Text($0.totalTokens.compact).monospacedDigit() }.width(min: 60, ideal: 60).alignment(.numeric)
                 TableColumn(loc("Est. cost")) { Text($0.costUSD.money).monospacedDigit() }.width(min: 70, ideal: 75).alignment(.numeric)
             }

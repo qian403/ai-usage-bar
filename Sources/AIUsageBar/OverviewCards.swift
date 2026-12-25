@@ -129,7 +129,7 @@ private struct TrendCard: View {
             }
             .chartForegroundStyleScale(domain: tools.map(toolName), range: tools.map(Palette.tool))
             .chartLegend(tools.count > 1 ? .visible : .hidden)
-            .chartXAxis { AxisMarks { _ in AxisGridLine(); AxisValueLabel(format: long ? .dateTime.year().month(.twoDigits) : .dateTime.month(.defaultDigits).day()) } }
+            .chartXAxis { AxisMarks { AxisGridLine(); dateLabel($0, long ? .yearMonth : .day) } }
             .chartYAxis { AxisMarks { value in AxisGridLine(); AxisValueLabel { if let v = value.as(Double.self) { Text(metric == .cost ? v.axisMoney : Int(v).compact) } } } }
             .frame(height: 190)
         }
@@ -177,7 +177,7 @@ private struct SessionsCard: View {
                             Text(model.isPrivate ? toolName(item.tool ?? "") : item.project ?? loc("Unknown")).lineLimit(1).truncationMode(.middle)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        if let date = item.lastActivity { Text(date, format: Calendar.current.isDateInToday(date) ? .clock : .dateTime.month(.twoDigits).day(.twoDigits)).foregroundStyle(.secondary).fixedSize() } else { Text("—") }
+                        if let date = item.lastActivity { Text(date.text(Calendar.current.isDateInToday(date) ? .clock : .paddedDay)).foregroundStyle(.secondary).fixedSize() } else { Text("—") }
                         Text(item.costText).fixedSize()
                     }
                 }

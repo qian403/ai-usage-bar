@@ -41,13 +41,38 @@ public enum Localization {
     }
 }
 
-/// 要配合 `Localization.locale` 才是 24 小時制，否則系統設成 12 小時制時，13:05 會寫成 01:05。
-/// 圖表的座標軸不理會畫面的 locale，要改用 `Day.time`。
-public extension FormatStyle where Self == Date.FormatStyle {
+/// 畫面上所有日期與時間的寫法。
+public enum DateText: CaseIterable {
     /// 12/25 06:21
-    static var stamp: Date.FormatStyle { .dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) }
+    case stamp
     /// 06:21
-    static var clock: Date.FormatStyle { .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) }
+    case clock
+    /// 12/5
+    case day
+    /// 12/05，用在要對齊的欄位。
+    case paddedDay
+    /// 2026/12/25
+    case date
+    /// 2026/12
+    case yearMonth
+    /// 12月
+    case month
+}
+public extension Date {
+    /// 跟著 app 選的語言，不跟系統。直接產生文字，因為圖表的座標軸不理會畫面的 locale，用 `format:` 會變成系統的寫法。
+    func text(_ style: DateText, locale: Locale = Localization.locale, timeZone: TimeZone = .current) -> String {
+        let base = Date.FormatStyle(locale: locale, calendar: Day.calendar(timeZone), timeZone: timeZone)
+        let format = switch style {
+        case .stamp: base.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        case .clock: base.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        case .day: base.month(.defaultDigits).day()
+        case .paddedDay: base.month(.twoDigits).day(.twoDigits)
+        case .date: base.year().month(.twoDigits).day(.twoDigits)
+        case .yearMonth: base.year().month(.twoDigits)
+        case .month: base.month(.abbreviated)
+        }
+        return formatted(format)
+    }
 }
 
 /// 翻譯一段文字，參數依序填入 `%@`（或 `%1$@`、`%2$@`）。`key` 要直接寫字串，測試才找得到。
