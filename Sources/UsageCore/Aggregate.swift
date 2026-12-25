@@ -52,7 +52,7 @@ public extension Sequence where Element == UsageRow {
         return Array(groups.values)
     }
     func by(_ period: Period) -> [Summary] {
-        grouped { let start = period.start(of: $0.day); return Summary(id: start, label: start) }.sorted { $0.id > $1.id }
+        grouped { let start = period.start(of: $0.day); return Summary(id: start, label: period == .month ? String(start.prefix(7)) : start) }.sorted { $0.id > $1.id }
     }
     func byTool() -> [Summary] {
         grouped { Summary(id: $0.tool, label: toolName($0.tool), tool: $0.tool) }.sorted { ($0.cost, $0.total) > ($1.cost, $1.total) }

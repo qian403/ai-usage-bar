@@ -9,7 +9,8 @@ extension Calendar {
         return calendar
     }
 }
-extension Locale { static let taiwan = Locale(identifier: "zh_Hant_TW") }
+/// 臺灣正體中文，24 小時制。
+extension Locale { static let taiwan = Locale(identifier: "zh_Hant_TW@hours=h23") }
 
 extension Double {
     var money: String {
@@ -18,19 +19,18 @@ extension Double {
     /// 座標軸刻度：整數不帶小數。
     var axisMoney: String { self == rounded() ? "$" + Int(self).formatted(.number.locale(Locale(identifier: "en_US"))) : money }
 }
-extension Int {
-    var compact: String { formatted(.number.notation(.compactName).precision(.significantDigits(1...3)).locale(.taiwan)) }
-}
 extension Summary {
+    /// 路徑的尾端才辨識得出專案，模型名稱則是頭尾都重要。
+    var truncation: Text.TruncationMode { label.contains("/") ? .head : .middle }
     /// 「+」表示另有模型沒有公開價格。
     var costText: String { hasPriced ? cost.money + (hasUnpriced && cost > 0 ? "+" : "") : "—" }
 }
 extension Date {
-    var countdown: String {
-        let minutes = max(0, Int(timeIntervalSinceNow / 60))
-        if minutes >= 1440 { return "\(minutes / 1440) 天 \(minutes % 1440 / 60) 小時" }
-        return minutes >= 60 ? "\(minutes / 60) 小時 \(minutes % 60) 分" : "\(minutes) 分"
-    }
+    var countdown: String { shortDuration(timeIntervalSinceNow) }
+}
+extension FormatStyle where Self == Date.FormatStyle {
+    /// 12/25 06:21
+    static var stamp: Date.FormatStyle { .dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) }
 }
 
 /// 固定順序的分類色，淺色與深色各選一階。顏色跟著工具走，不隨排名改變。

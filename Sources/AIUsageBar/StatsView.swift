@@ -3,7 +3,7 @@ import SwiftUI
 import UsageCore
 
 enum Page: String, CaseIterable, Identifiable {
-    case usage = "用量", models = "模型", projects = "專案", sessions = "工作階段", blocks = "5 小時區間", sources = "資料來源"
+    case usage = "用量", models = "模型", projects = "專案", sessions = "工作階段", blocks = "5h 區間", sources = "資料來源"
     var id: String { rawValue }
     var icon: String {
         switch self {
@@ -14,7 +14,7 @@ enum Page: String, CaseIterable, Identifiable {
 }
 
 enum Span: String, CaseIterable, Identifiable {
-    case week = "7 天", month = "30 天", quarter = "90 天", all = "全部", custom = "自訂"
+    case week = "7d", month = "30d", quarter = "90d", all = "全部", custom = "自訂"
     var id: String { rawValue }
     var days: Int? { switch self { case .week: 7; case .month: 30; case .quarter: 90; default: nil } }
 }
@@ -26,6 +26,7 @@ struct StatsView: View {
     @State private var span: Span = .month
     @State private var from = Calendar.current.date(byAdding: .day, value: -29, to: .now)!
     @State private var through = Date.now
+    @State private var isPickingDates = false
     @State private var rows: [UsageRow] = []
 
     var body: some View {
@@ -37,6 +38,8 @@ struct StatsView: View {
         } detail: {
             content.navigationTitle(page.rawValue).toolbar { filters }
         }
+        .frame(minWidth: 960, minHeight: 680)
+        .onChange(of: span) { isPickingDates = span == .custom }
         .task(id: Query(tool: tool, from: bounds.0, through: bounds.1, revision: model.revision)) {
             rows = model.snapshot.rows.filtered(tool: tool, from: bounds.0, through: bounds.1)
         }
@@ -53,9 +56,19 @@ struct StatsView: View {
         return (Day.key(Calendar.current.date(byAdding: .day, value: 1 - days, to: .now)!), "9999")
     }
 
+    private var dates: String {
+        let style = Date.FormatStyle.dateTime.year().month(.twoDigits).day(.twoDigits).locale(.taiwan)
+        return "\(from.formatted(style)) – \(through.formatted(style))"
+    }
+    fileprivate static let allTime = "全部時間"
+    /// 目前篩選的名稱，例如「30d · Codex」。
+    private var scope: String {
+        [span == .custom ? dates : span == .all ? Self.allTime : span.rawValue, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")
+    }
+
     @ViewBuilder private var content: some View {
         switch page {
-        case .usage: UsagePage(rows: rows)
+        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope)
         case .models: BreakdownPage(items: rows.byModel(), title: "模型")
         case .projects: BreakdownPage(items: rows.byProject(), title: "專案")
         case .sessions: SummaryTable(items: rows.bySession(), title: "工作階段", isSession: true)
@@ -64,6 +77,21 @@ struct StatsView: View {
         })
         case .sources: SourcesPage(rows: model.snapshot.rows)
         }
+    }
+
+    private var datePickers: some View {
+        HStack(alignment: .top, spacing: 24) {
+            VStack(alignment: .leading) {
+                Text("從").font(.headline)
+                DatePicker("從", selection: $from, in: ...through, displayedComponents: .date)
+            }
+            VStack(alignment: .leading) {
+                Text("到").font(.headline)
+                DatePicker("到", selection: $through, in: from...Date.now, displayedComponents: .date)
+            }
+        }
+        .datePickerStyle(.graphical).labelsHidden().fixedSize().padding(20)
+        .environment(\.locale, .taiwan)
     }
 
     @ToolbarContentBuilder private var filters: some ToolbarContent {
@@ -78,8 +106,9 @@ struct StatsView: View {
                 }
                 Picker("日期範圍", selection: $span) { ForEach(Span.allCases) { Text($0.rawValue).tag($0) } }
                 if span == .custom {
-                    DatePicker("從", selection: $from, in: ...through, displayedComponents: .date).labelsHidden()
-                    DatePicker("到", selection: $through, in: from...Date.now, displayedComponents: .date).labelsHidden()
+                    Button(dates) { isPickingDates = true }
+                        .monospacedDigit().fixedSize()
+                        .popover(isPresented: $isPickingDates, arrowEdge: .bottom) { datePickers }
                 }
             }
         }
@@ -93,8 +122,10 @@ struct StatsView: View {
 // MARK: 用量
 
 private struct UsagePage: View {
-    enum Metric: String, CaseIterable { case cost = "估算費用", tokens = "Token" }
+    enum Metric: String, CaseIterable { case cost = "估算費用", tokens = "Tokens" }
     let rows: [UsageRow]
+    let lifetime: [UsageRow]
+    let scope: String
     @State private var period: Period = .day
     @State private var metric: Metric = .cost
     @State private var hovered: Date?
@@ -102,28 +133,47 @@ private struct UsagePage: View {
     private struct Bar: Identifiable { let id, series: String; let color: Color; let date: Date; let value: Double }
 
     var body: some View {
-        let table = rows.by(period), total = rows.total()
+        let table = rows.by(period), tools = lifetime.byTool().sorted { $0.total > $1.total }
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .firstTextBaseline, spacing: 28) {
-                figure(total.costText, "估算費用")
-                figure(total.total.compact, "token")
+            HStack(alignment: .lastTextBaseline, spacing: 24) {
+                figure("全部時間總計", lifetime.total(), size: 36)
                 Spacer()
+                if scope != StatsView.allTime { figure(scope, rows.total(), size: 22, alignment: .trailing) }
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 20)], spacing: 6) {
+                ForEach(tools) { tool in
+                    HStack(spacing: 6) {
+                        Circle().fill(Palette.tool(tool.id)).frame(width: 8, height: 8)
+                        Text(tool.label).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Text(tool.total.compact).monospacedDigit()
+                    }
+                    .lineLimit(1).help(tool.costText)
+                }
+            }
+            Divider()
+            HStack {
                 Picker("指標", selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.rawValue) } }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
+                Spacer()
                 Picker("期間", selection: $period) { Text("日").tag(Period.day); Text("週").tag(Period.week); Text("月").tag(Period.month) }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
-            chart(table).frame(height: 230)
+            chart(table).frame(minHeight: 190, maxHeight: 230)
             SummaryTable(items: table, title: "日期", order: [KeyPathComparator(\.id, order: .reverse)])
         }
         .padding([.horizontal, .top], 20)
     }
 
-    private func figure(_ value: String, _ label: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(value).font(.title.weight(.semibold))
-            Text(label).font(.caption).foregroundStyle(.secondary)
+    private func figure(_ label: String, _ total: Summary, size: CGFloat, alignment: HorizontalAlignment = .leading) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            Text(label).font(.callout).foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text("\(total.total.compact) tokens").font(.system(size: size, weight: .semibold))
+                Text(total.costText).font(.title3).foregroundStyle(.secondary)
+            }
         }
+        .lineLimit(1).fixedSize()
     }
 
     private func bars() -> [Bar] {
@@ -163,14 +213,17 @@ private struct UsagePage: View {
         .chartLegend(series.count > 1 ? .visible : .hidden)
         .chartXSelection(value: $hovered)
         .chartXAxis {
-            // 只有週需要自訂：預設刻度以週日起算，和表格的週一不同。
+            // 週的預設刻度以週日起算，和表格的週一不同，所以自己給。
             if period == .week {
                 let step = max(1, table.count / 8)
                 AxisMarks(values: stride(from: 0, to: table.count, by: step).map { Day.date(table[$0].id) }) { _ in
-                    AxisValueLabel(format: .dateTime.month().day())
+                    AxisValueLabel(format: dayFormat(table))
                 }
             } else {
-                AxisMarks()
+                AxisMarks { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: dayFormat(table))
+                }
             }
         }
         .chartYAxis {
@@ -179,6 +232,13 @@ private struct UsagePage: View {
                 AxisValueLabel { if let v = value.as(Double.self) { Text(metric == .cost ? v.axisMoney : Int(v).compact) } }
             }
         }
+    }
+
+    /// 範圍長到會跨年時改標年月，避免同樣的月日分不清是哪一年。
+    private func dayFormat(_ table: [Summary]) -> Date.FormatStyle {
+        guard let first = table.last?.id, let last = table.first?.id else { return .dateTime }
+        let isLong = Day.date(last).timeIntervalSince(Day.date(first)) > 200 * 86_400
+        return period == .month || isLong ? .dateTime.year().month(.twoDigits) : .dateTime.month(.defaultDigits).day()
     }
 
     private func text(_ value: Double) -> String { metric == .cost ? value.money : Int(value).compact }
@@ -210,7 +270,7 @@ private struct BreakdownPage: View {
             if !top.isEmpty {
                 HStack(spacing: 10) {
                     VStack(alignment: .trailing, spacing: 0) {
-                        ForEach(top) { Text($0.label).lineLimit(1).truncationMode(.middle).frame(height: 26) }
+                        ForEach(top) { Text($0.label).lineLimit(1).truncationMode($0.truncation).frame(height: 26) }
                     }
                     .font(.callout).foregroundStyle(.secondary).frame(maxWidth: 240)
                     .fixedSize(horizontal: true, vertical: false)
@@ -235,6 +295,7 @@ private struct SummaryTable: View {
     let title: String
     let isSession: Bool
     @State private var order: [KeyPathComparator<Summary>]
+    @State private var isNarrow = false
 
     init(items: [Summary], title: String, isSession: Bool = false, order: [KeyPathComparator<Summary>]? = nil) {
         (self.items, self.title, self.isSession) = (items, title, isSession)
@@ -242,40 +303,48 @@ private struct SummaryTable: View {
         _order = State(initialValue: order ?? [standard])
     }
 
+    // Table 依 ideal 而不是 min 排版，所以 ideal 的總和必須塞得進視窗最小寬度。
     var body: some View {
         Table(items.sorted(using: order), sortOrder: $order) {
             if isSession {
                 TableColumn("最近活動", value: \.activity) { item in
-                    if let date = item.lastActivity { Text(date, format: .dateTime.month().day().hour(.twoDigits(amPM: .omitted)).minute()).monospacedDigit() }
-                }.width(min: 110, ideal: 120)
+                    if let date = item.lastActivity { Text(date, format: .stamp).monospacedDigit() }
+                }.width(min: 86, ideal: 86, max: 110)
                 TableColumn("工具", value: \.label) { item in
                     HStack(spacing: 6) {
                         Circle().fill(Palette.tool(item.tool ?? "")).frame(width: 8, height: 8)
                         Text(toolName(item.tool ?? ""))
                     }
-                }.width(min: 110, ideal: 120)
-                TableColumn("專案") { Text($0.project ?? "未知").help($0.label) }
+                }.width(min: 104, ideal: 104, max: 130)
+                TableColumn("專案") { Text($0.project ?? "未知").lineLimit(1).truncationMode(.middle).help($0.project ?? $0.label) }.width(min: 110, ideal: 110)
             } else {
-                TableColumn(title, value: \.label) { Text($0.label).lineLimit(1).truncationMode(.middle).help($0.label) }.width(min: 100, ideal: 200)
+                TableColumn(title, value: \.label) { Text($0.label).lineLimit(1).truncationMode($0.truncation).help($0.label) }.width(min: 150, ideal: 150)
             }
             number("Input", \.tokens.input)
             number("Output", \.tokens.output)
-            number("Cache write", \.tokens.cacheWrite)
-            number("Cache read", \.tokens.cacheRead)
+            if isSession && isNarrow {
+                TableColumn("Cache", value: \.tokens.cache) {
+                    Text($0.tokens.cache.compact).monospacedDigit().help("write \($0.tokens.cacheWrite.compact)，read \($0.tokens.cacheRead.compact)")
+                }.width(min: 60, ideal: 60, max: 90).alignment(.numeric)
+            } else {
+                number("Cache write", \.tokens.cacheWrite, min: 84)
+                number("Cache read", \.tokens.cacheRead, min: 84)
+            }
             number("合計", \.total)
             TableColumn("估算費用", value: \.cost) {
                 Text($0.costText).monospacedDigit().help($0.hasUnpriced ? "部分用量沒有公開價格" : "")
-            }.width(min: 70, ideal: 80).alignment(.numeric)
+            }.width(min: 78, ideal: 78, max: 100).alignment(.numeric)
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 960 } action: { isNarrow = $0 }
     }
 
-    private func number(_ title: String, _ path: KeyPath<Summary, Int> & Sendable) -> some TableColumnContent<Summary, KeyPathComparator<Summary>> {
+    private func number(_ title: String, _ path: KeyPath<Summary, Int> & Sendable, min: CGFloat = 60) -> some TableColumnContent<Summary, KeyPathComparator<Summary>> {
         TableColumn(title, value: path) { Text($0[keyPath: path].compact).monospacedDigit().help($0[keyPath: path].formatted()) }
-            .width(min: 76, ideal: 84).alignment(.numeric)
+            .width(min: min, ideal: min, max: min + 25).alignment(.numeric)
     }
 }
 
-// MARK: 5 小時區間
+// MARK: 5h 區間
 
 private struct BlocksPage: View {
     let blocks: [Block]
@@ -286,17 +355,18 @@ private struct BlocksPage: View {
                 BarMark(x: .value("開始", $0.startTime), y: .value("估算費用", $0.costUSD), width: blocks.count > 60 ? 4 : 8)
                     .foregroundStyle(Palette.tool("claude"))
             }
+            .chartXAxis { AxisMarks { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.month(.defaultDigits).day()) } }
             .chartYAxis { AxisMarks { value in AxisGridLine(); AxisValueLabel { Text((value.as(Double.self) ?? 0).axisMoney) } } }
             .frame(height: 230)
             Table(blocks.reversed()) {
                 TableColumn("開始") { block in
                     HStack {
-                        Text(block.startTime, format: .dateTime.month().day().weekday().hour().minute())
+                        Text(block.startTime, format: .stamp).monospacedDigit()
                         if block.isCurrent(at: .now) { Text("進行中").font(.caption).foregroundStyle(.secondary) }
                     }
-                }
-                TableColumn("結束") { Text($0.endTime, format: .dateTime.hour().minute()) }
-                TableColumn("token") { Text($0.totalTokens.compact).monospacedDigit() }.alignment(.numeric)
+                }.width(min: 160)
+                TableColumn("結束") { Text($0.endTime, format: .stamp).monospacedDigit() }
+                TableColumn("Tokens") { Text($0.totalTokens.compact).monospacedDigit() }.alignment(.numeric)
                 TableColumn("估算費用") { Text($0.costUSD.money).monospacedDigit() }.alignment(.numeric)
             }
         }
@@ -318,10 +388,10 @@ private struct SourcesPage: View {
                     Circle().fill(source.sessions > 0 ? Palette.tool(source.id) : .clear).frame(width: 8, height: 8)
                     Text(source.name)
                 }
-            }
-            TableColumn("狀態") { Text($0.status).foregroundStyle($0.sessions > 0 ? .primary : .secondary) }
-            TableColumn("期間") { Text($0.span) }
-            TableColumn("工作階段") { Text($0.sessions > 0 ? $0.sessions.formatted() : "—").monospacedDigit() }.alignment(.numeric)
+            }.width(min: 145)
+            TableColumn("狀態") { Text($0.status).foregroundStyle($0.sessions > 0 ? .primary : .secondary) }.width(min: 185)
+            TableColumn("期間") { Text($0.span).monospacedDigit() }.width(min: 185)
+            TableColumn("工作階段") { Text($0.sessions > 0 ? $0.sessions.formatted() : "—").monospacedDigit() }.width(min: 70, max: 110).alignment(.numeric)
         }
         .task(id: rows.count) {
             let rows = rows

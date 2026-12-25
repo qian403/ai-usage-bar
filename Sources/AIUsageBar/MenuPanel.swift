@@ -12,7 +12,7 @@ struct MenuPanel: View {
                     BlockSection(block: block, now: context.date)
                     Divider()
                 }
-                TodaySection(rows: model.today)
+                TodaySection(rows: model.today, lifetime: model.snapshot.rows.total())
                 let limits = model.snapshot.codexLimits.filter { $0.resetsAt > context.date }
                 if !limits.isEmpty {
                     Divider()
@@ -52,20 +52,20 @@ private struct BlockSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Claude Code 5 小時區間")
+                Text("Claude Code 5h 區間")
                 Spacer()
-                Text("\(block.endTime.countdown)後重置")
+                Text("\(block.endTime.countdown) 後重置")
             }
             .font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline) {
                 Text(block.costUSD.money).font(.system(size: 30, weight: .semibold)).monospacedDigit()
                 Spacer()
-                Text("\(block.totalTokens.compact) token").foregroundStyle(.secondary)
+                Text("\(block.totalTokens.compact) tokens").foregroundStyle(.secondary)
             }
             ProgressView(value: block.elapsedFraction(at: now)).tint(Palette.tool("claude"))
                 .accessibilityLabel("區間已過時間")
             HStack {
-                if let burn = block.burnRate { Label("\(burn.costPerHour.money)/小時", systemImage: "flame").help("燃燒速率") }
+                if let burn = block.burnRate { Label("\(burn.costPerHour.money)/h", systemImage: "flame").help("燃燒速率") }
                 Spacer()
                 if let projection = block.projection { Label("推估 \(projection.totalCost.money)", systemImage: "chart.line.uptrend.xyaxis") }
             }
@@ -76,6 +76,7 @@ private struct BlockSection: View {
 
 private struct TodaySection: View {
     let rows: [UsageRow]
+    let lifetime: Summary
 
     var body: some View {
         let used = rows.byTool()
@@ -84,7 +85,7 @@ private struct TodaySection: View {
         Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 7) {
             GridRow {
                 Text("今天").gridColumnAlignment(.leading)
-                Text("token")
+                Text("tokens")
                 Text("估算費用")
             }
             .font(.caption).foregroundStyle(.secondary)
@@ -99,6 +100,13 @@ private struct TodaySection: View {
                 }
                 .fontWeight(.semibold)
             }
+            Divider().padding(.vertical, 4)
+            GridRow {
+                Text("全部時間").frame(maxWidth: .infinity, alignment: .leading)
+                Text(lifetime.total.compact)
+                Text(lifetime.costText)
+            }
+            .fontWeight(.semibold)
         }
         .monospacedDigit()
     }
@@ -124,16 +132,16 @@ private struct LimitSection: View {
             HStack {
                 Text("Codex 額度")
                 Spacer()
-                Text(limits[0].observedAt, format: .dateTime.month().day().hour().minute())
+                Text(limits[0].observedAt, format: .stamp)
             }
             .font(.caption).foregroundStyle(.secondary)
             ForEach(limits) { limit in
                 HStack {
-                    Text(limit.windowMinutes == 10080 ? "每週" : "\(limit.windowMinutes / 60) 小時").frame(width: 48, alignment: .leading)
+                    Text(limit.windowMinutes == 10080 ? "每週" : "\(limit.windowMinutes / 60)h").frame(width: 48, alignment: .leading)
                     ProgressView(value: min(100, limit.usedPercent), total: 100).tint(Palette.tool("codex"))
                     Text("\(Int(limit.usedPercent))%").monospacedDigit().frame(width: 40, alignment: .trailing)
                 }
-                .help("\(limit.resetsAt.countdown)後重置")
+                .help("\(limit.resetsAt.countdown) 後重置")
             }
         }
     }

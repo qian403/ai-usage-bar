@@ -6,6 +6,7 @@ public struct Tokens: Codable, Hashable, Sendable {
         (self.input, self.output, self.cacheWrite, self.cacheRead) = (input, output, cacheWrite, cacheRead)
     }
     public var total: Int { input + output + cacheWrite + cacheRead }
+    public var cache: Int { cacheWrite + cacheRead }
     public static func + (a: Tokens, b: Tokens) -> Tokens {
         Tokens(input: a.input + b.input, output: a.output + b.output,
                cacheWrite: a.cacheWrite + b.cacheWrite, cacheRead: a.cacheRead + b.cacheRead)

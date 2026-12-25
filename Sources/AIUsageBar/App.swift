@@ -17,7 +17,8 @@ struct AIUsageBarApp: App {
         Window("用量統計", id: "stats") {
             StatsView().environment(model).environment(\.locale, .taiwan)
         }
-        .defaultSize(width: 1040, height: 720)
+        .defaultSize(width: 1080, height: 780)
+        .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
     }

@@ -70,6 +70,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         let rows = [row("2026-01-01", project: "/a"), row("2026-01-02", "codex", "x", model: "host/m", project: "/b"),
                     row("2026-02-01", "omp", "y", model: "[omp] host/m", cost: nil)]
         #expect(rows.by(.month).map(\.total) == [10, 20])
+        #expect(rows.by(.month).map(\.label) == ["2026-02", "2026-01"])
         #expect(rows.byModel().map(\.id) == ["m"])
         #expect(rows.byProject().map(\.label).contains("未知"))
         #expect(rows.bySession().count == 3)
@@ -161,5 +162,12 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         try archive.update()
         #expect(try ids() == 2)
         #expect(ClaudeCode.projects(for: ["s"], in: archive.projects.path) == ["s": "/p"])
+    }
+}
+
+@Suite struct Formatting {
+    @Test func englishUnits() {
+        #expect([0, 950, 1_230, 45_600_000, 12_345_678_901].map(\.compact) == ["0", "950", "1.23K", "45.6M", "12.3B"])
+        #expect([0, 780, 7_980, 270_000].map(shortDuration) == ["0m", "13m", "2h 13m", "3d 3h"])
     }
 }
