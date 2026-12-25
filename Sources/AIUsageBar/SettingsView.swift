@@ -13,6 +13,8 @@ struct SettingsView: View {
                     try? isOn ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
                     launchesAtLogin = SMAppService.mainApp.status == .enabled
                 }))
+                // 從 build/ 執行時不給開，否則登入項目會指向下次 build 就消失的位置。
+                .disabled(!Bundle.main.bundlePath.hasPrefix("/Applications/"))
                 Toggle("隱藏個人資訊", isOn: $model.isPrivate)
             }
             Section("通知") {
