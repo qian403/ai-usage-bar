@@ -13,7 +13,7 @@ A macOS menu bar dashboard for your AI coding tools. The menu bar shows how much
 - **Efficiency**: cost per commit for each repo, and cache hit rate.
 - **Widgets** for the desktop and Notification Center, and a one-line `aiusage` command for terminal status lines.
 - **Optional notifications** for quota levels, expired sign-ins, unusual session spending and a weekly digest. All are off by default.
-- **Service status** from official status pages, shown only during an incident.
+- **Service status** from official status pages, shown only during an incident. Choose which services to watch, or turn it off, in Settings.
 - English, 臺灣正體中文, 简体中文, 日本語 and 한국어.
 
 ## Supported tools
@@ -77,7 +77,7 @@ Undocumented endpoints can stop working at any time. When one does, that account
 **Other requests.** Except for `git fetch`, these are plain GETs with no credentials, cookies, account or usage data:
 
 - The [LiteLLM price list](https://github.com/BerriAI/litellm) on `raw.githubusercontent.com`, at most once a day and only when a model has no known price.
-- Status pages of the services you use, at most every 10 minutes: `status.claude.com`, `status.openai.com`, `www.githubstatus.com`, `status.x.ai` (Cursor and Grok), `status.kilo.ai`, `status.windsurf.com` and `status.opencode.ai`.
+- Status pages of the services checked in Settings (by default, the ones you use), at most every 10 minutes: `status.claude.com`, `status.openai.com`, `www.githubstatus.com`, `status.x.ai` (Cursor and Grok), `status.kilo.ai`, `status.windsurf.com` and `status.opencode.ai`.
 
 - For builds made from source, `git fetch` in the source folder once an hour, using your own git sign-in. Release builds never do this.
 

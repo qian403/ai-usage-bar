@@ -125,4 +125,64 @@ import Testing
         #expect(await store.refresh([.cursor, .grok], at: now).map(\.service) == [.cursor])
         #expect(await server.count == 1)
     }
+
+    // MARK: 設定
+
+    private actor Pages {
+        var urls: [URL] = []
+        let body: Data
+        init(_ body: Data) { self.body = body }
+        func answer(_ request: URLRequest) -> (Data, Int) { urls.append(request.url!); return (body, 200) }
+    }
+    /// 每個項目都故障，所以有讀到的服務一定有事件。
+    private var everythingDown: Data { page([("新名稱", "major_outage")]) }
+
+    @Test func nothingIsRequestedWhenOff() async {
+        let pages = Pages(everythingDown), store = ServiceStatusStore { await pages.answer($0) }
+        var settings = ServiceSettings()
+        for service in Service.allCases { settings[service] = true }
+        #expect(await !store.refresh(settings.watched(used: Set(Service.allCases)), at: now).isEmpty)
+        let before = await pages.urls.count
+        settings.isOn = false
+        #expect(await store.refresh(settings.watched(used: Set(Service.allCases)), at: now + 700).isEmpty)
+        #expect(await pages.urls.count == before)
+    }
+    @Test func uncheckedServicesAreNeitherRequestedNorShown() async {
+        let pages = Pages(everythingDown), store = ServiceStatusStore { await pages.answer($0) }
+        var settings = ServiceSettings()
+        (settings[.claude], settings[.windsurf]) = (false, true)
+        let watched = settings.watched(used: [.claude, .github])
+        #expect(await store.refresh(watched, at: now).map(\.service) == [.github, .windsurf])
+        #expect(await Set(pages.urls) == [Service.github.endpoint, Service.windsurf.endpoint])
+    }
+    /// 取消後再勾回來，或勾選同一頁的另一個服務，都馬上有結果而且不重複連線。
+    @Test func checkingAgainShowsWhatIsKnown() async {
+        let pages = Pages(everythingDown), store = ServiceStatusStore { await pages.answer($0) }
+        #expect(await store.refresh([.cursor], at: now).map(\.service) == [.cursor])
+        #expect(await store.refresh([], at: now + 60).isEmpty)
+        #expect(await store.refresh([.cursor, .grok], at: now + 120).map(\.service) == [.cursor, .grok])
+        #expect(await pages.urls.count == 1)
+    }
+    /// 只放在記憶體，測試才不會在偏好設定資料夾留下檔案。
+    private final class MemoryDefaults: UserDefaults {
+        private var values: [String: Any] = [:]
+        override func object(forKey key: String) -> Any? { values[key] }
+        override func dictionary(forKey key: String) -> [String: Any]? { values[key] as? [String: Any] }
+        override func set(_ value: Any?, forKey key: String) { values[key] = value }
+        override func set(_ value: Bool, forKey key: String) { values[key] = value }
+    }
+    @Test func settingsDefaultToServicesInUseAndAreSaved() {
+        let defaults = MemoryDefaults()
+        var settings = ServiceSettings(from: defaults)
+        #expect(settings == ServiceSettings() && settings.isOn)
+        for used in [[], [.claude, .grok], Set(Service.allCases)] as [Set<Service>] { #expect(settings.watched(used: used) == used) }
+        settings.isOn = false
+        (settings[.claude], settings[.kilo]) = (false, true)
+        settings.save(to: defaults)
+        var saved = ServiceSettings(from: defaults)
+        #expect(saved == settings && saved.watched(used: [.claude, .grok]).isEmpty)
+        // 關閉再開啟，勾選的內容不變。
+        saved.isOn = true
+        #expect(saved.watched(used: [.claude, .grok]) == [.kilo, .grok])
+    }
 }

@@ -20,7 +20,9 @@ public struct Diagnostics: Sendable {
     public var updatedAt: Date?
     public var rows: [UsageRow] = []
     public var accounts: [Account] = []
+    /// 這台 Mac 用得到的服務。
     public var services: Set<Service> = []
+    public var serviceSettings = ServiceSettings()
     public var events: [ServiceEvent] = []
     public var errors: [ErrorLog.Entry] = []
     public var settings: [(name: String, isOn: Bool)] = []
@@ -53,7 +55,10 @@ public struct Diagnostics: Sendable {
         if accounts.isEmpty { lines.append("- none") }
 
         lines += ["", "Services"]
-        for service in Service.allCases where services.contains(service) {
+        let watched = serviceSettings.watched(used: services)
+        if !serviceSettings.isOn { lines.append("- monitoring off") }
+        for service in Service.allCases where serviceSettings.isOn && (watched.contains(service) || services.contains(service)) {
+            guard watched.contains(service) else { lines.append("- \(service.rawValue): not monitored"); continue }
             lines.append("- \(service.rawValue): \(events.first { $0.service == service }.map { "\($0.level)" } ?? "no known incident")")
         }
 

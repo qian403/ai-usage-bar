@@ -66,6 +66,14 @@ final class UsageModel {
     private(set) var accounts: [Account] = []
     /// 正在發生的服務事件，平常是空的。
     private(set) var serviceEvents: [ServiceEvent] = []
+    var serviceSettings = ServiceSettings(from: .standard) {
+        didSet {
+            serviceSettings.save(to: .standard)
+            let watched = watchedServices
+            serviceEvents.removeAll { !watched.contains($0.service) }
+            Task { await refreshServices() }
+        }
+    }
     /// 統計視窗目前的頁面。
     var page = Page.overview
     private var loadingAccounts = 0
@@ -313,7 +321,7 @@ final class UsageModel {
         report.system = ProcessInfo.processInfo.operatingSystemVersionString.replacing("Version ", with: "")
         report.language = language ?? "system"
         (report.updatedAt, report.rows, report.accounts, report.events, report.errors) = (updatedAt, snapshot.rows, accounts, serviceEvents, errors.entries)
-        report.services = Service.used(rows: snapshot.rows, accounts: accounts, at: .now)
+        (report.services, report.serviceSettings) = (usedServices, serviceSettings)
         report.privateNames = Array(accountNames.values)
         report.settings = [("launch at login", launchesAtLogin), ("hide personal info", isPrivate), ("quota notifications", isNotifying), ("sign-in notifications", isNotifyingLogins),
                            ("spending notifications", isWatchingSpikes), ("weekly digest", WeeklyDigestNotifier.shared.isOn), ("keyboard shortcut", hasShortcut), ("updates from source", source != nil)]
@@ -324,10 +332,14 @@ final class UsageModel {
 
     // MARK: 服務狀態
 
+    var usedServices: Set<Service> { Service.used(rows: snapshot.rows, accounts: accounts, at: .now) }
+    private var watchedServices: Set<Service> { serviceSettings.watched(used: usedServices) }
+
     private func refreshServices() async {
-        // 用量還沒讀進來時不知道用了哪些工具，下一輪再查。
-        guard !snapshot.rows.isEmpty || !accounts.isEmpty else { return }
-        let events = await serviceStore.refresh(Service.used(rows: snapshot.rows, accounts: accounts, at: .now))
+        await serviceStore.refresh(watchedServices)
+        // 等待期間設定可能改過，以現在的為準。
+        let known = await serviceStore.events(of: Set(Service.allCases)), watched = watchedServices
+        let events = known.filter { watched.contains($0.service) }
         if events != serviceEvents { serviceEvents = events }
     }
 

@@ -64,6 +64,33 @@ public enum Service: String, CaseIterable, Sendable {
     }
 }
 
+/// 要監測哪些服務。沒有特別選過的，跟著這台 Mac 用不用得到。
+public struct ServiceSettings: Equatable, Sendable {
+    public var isOn = true
+    /// 使用者勾選或取消過的，以 `Service.rawValue` 為鍵。
+    private var choices: [String: Bool] = [:]
+    public init() {}
+
+    public init(from defaults: UserDefaults) {
+        isOn = defaults.object(forKey: "isWatchingServices") as? Bool ?? true
+        choices = defaults.dictionary(forKey: "serviceChoices")?.compactMapValues { $0 as? Bool } ?? [:]
+    }
+    public func save(to defaults: UserDefaults) {
+        defaults.set(isOn, forKey: "isWatchingServices")
+        defaults.set(choices, forKey: "serviceChoices")
+    }
+
+    /// nil 表示使用者沒有選過。
+    public subscript(service: Service) -> Bool? {
+        get { choices[service.rawValue] }
+        set { choices[service.rawValue] = newValue }
+    }
+    /// 有勾選的服務，不管總開關。
+    public func selected(used: Set<Service>) -> Set<Service> { Set(Service.allCases.filter { self[$0] ?? used.contains($0) }) }
+    /// 實際要監測的服務。
+    public func watched(used: Set<Service>) -> Set<Service> { isOn ? selected(used: used) : [] }
+}
+
 public struct ServiceEvent: Hashable, Identifiable, Sendable {
     public enum Level: Int, Comparable, Sendable {
         case maintenance, degraded, outage
@@ -155,8 +182,10 @@ public actor ServiceStatusStore {
     }
 
     /// 同一個網址最多每 10 分鐘讀一次，失敗時退避到最長 1 小時。
+    @discardableResult
     public func refresh(_ services: Set<Service>, at now: Date = .now) async -> [ServiceEvent] {
-        let due = Dictionary(grouping: services, by: \.endpoint).filter { url, _ in
+        // 同一頁的服務一起記下來，之後才勾選的不必等下一次讀取。
+        let wanted = Set(services.map(\.endpoint)), due = Dictionary(grouping: Service.allCases.filter { wanted.contains($0.endpoint) }, by: \.endpoint).filter { url, _ in
             now.timeIntervalSince(attemptedAt[url] ?? .distantPast) >= Self.interval - 10 && backoffs[url, default: Backoff()].until <= now
         }
         for url in due.keys { attemptedAt[url] = now }
@@ -179,7 +208,12 @@ public actor ServiceStatusStore {
                 }
             }
         }
-        events = events.filter { services.contains($0.key) && now.timeIntervalSince($0.value.readAt) < Self.expiry }
-        return Service.allCases.compactMap { events[$0]?.event }
+        return events(of: services, at: now)
+    }
+
+    /// 已經讀到的事件，不連線。
+    public func events(of services: Set<Service>, at now: Date = .now) -> [ServiceEvent] {
+        events = events.filter { now.timeIntervalSince($0.value.readAt) < Self.expiry }
+        return Service.allCases.filter(services.contains).compactMap { events[$0]?.event }
     }
 }

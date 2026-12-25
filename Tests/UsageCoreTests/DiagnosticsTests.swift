@@ -34,6 +34,19 @@ import Testing
                      "- hide personal info: on", "usage: HTTP 500 from server"] { #expect(text.contains(part), "\(part)\n\(text)") }
     }
 
+    @Test func servicesFollowTheSettings() {
+        func text(_ change: (inout ServiceSettings) -> Void) -> String {
+            var report = Diagnostics()
+            report.services = [.claude, .github]
+            change(&report.serviceSettings)
+            return report.text(at: Self.now, installed: [])
+        }
+        let some = text { $0[.github] = false; $0[.windsurf] = true }
+        #expect(some.contains("Services\n- claude: no known incident\n- github: not monitored\n- windsurf: no known incident\n\n"), "\(some)")
+        let off = text { $0.isOn = false }
+        #expect(off.contains("Services\n- monitoring off\n\n"), "\(off)")
+    }
+
     @Test(arguments: [
         ("login alice@example.com expired", "alice"), ("no access for bob.lin", "bob.lin"), ("org Acme Rockets is disabled", "Rockets"), ("帳號 公司帳號 失敗", "公司"),
         ("can't open /Users/alice/Other Project/secret plan.md", "Other"), ("can't open /Users/alice/Other Project/secret plan.md", "plan"), ("no such file: ~/Clients/zeta/a.json", "zeta"),

@@ -31,6 +31,18 @@ struct SettingsView: View {
                 Toggle(loc("Weekly digest"), isOn: Binding(get: { WeeklyDigestNotifier.shared.isOn }, set: { isOn in Task { await WeeklyDigestNotifier.shared.set(isOn) } }))
             }
             Section {
+                Toggle(loc("Service status"), isOn: $model.serviceSettings.isOn)
+                if model.serviceSettings.isOn {
+                    let selected = model.serviceSettings.selected(used: model.usedServices)
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], alignment: .leading, spacing: 8) {
+                        ForEach(Service.allCases, id: \.self) { service in
+                            Toggle(service.name, isOn: Binding(get: { selected.contains(service) }, set: { model.serviceSettings[service] = $0 }))
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                }
+            }
+            Section {
                 Toggle(loc("Keyboard shortcut"), isOn: $model.hasShortcut)
                 if model.hasShortcut {
                     LabeledContent(loc("Open panel")) {
