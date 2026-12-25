@@ -34,11 +34,19 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp .build/release/AIUsageBar "$app/Contents/MacOS/"
 cp "$vendor/package/bin/ccusage" .build/release/aiusage "$app/Contents/Helpers/"
 cp "$vendor/package/LICENSE" "$app/Contents/Resources/ccusage-LICENSE.txt"
+cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp Resources/Info.plist "$app/Contents/"
 widget="$app/Contents/PlugIns/AIUsageWidget.appex"
 mkdir -p "$widget/Contents/MacOS"
 cp .build/release/AIUsageWidget "$widget/Contents/MacOS/"
 cp Resources/Widget-Info.plist "$widget/Contents/Info.plist"
+# 發布時由 tag 決定版本。小工具的版本要和 app 相同。
+if [ -n "${VERSION:-}" ]; then
+  for plist in "$app/Contents/Info.plist" "$widget/Contents/Info.plist"; do
+    plutil -replace CFBundleShortVersionString -string "$VERSION" "$plist"
+    plutil -replace CFBundleVersion -string "$VERSION" "$plist"
+  done
+fi
 codesign --force --sign "$identity" "$app/Contents/Helpers/"*
 # 小工具一定要在沙盒裡，系統才會載入。只准讀 status.json，不能連網。
 codesign --force --sign "$identity" --entitlements Resources/Widget.entitlements "$widget"

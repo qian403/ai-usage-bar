@@ -1,0 +1,26 @@
+name: 發布
+# 推送 v1.2.3 這樣的 tag 時建置並建立 GitHub Release。
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+      # 沒有 Developer ID，所以用 ad hoc 簽章。不要用 Apple Development 憑證：
+      # Gatekeeper 一樣會擋，而且簽章裡有開發者的真實姓名。
+      - run: VERSION="${GITHUB_REF_NAME#v}" SIGN_IDENTITY=- scripts/build.sh
+      - run: |
+          codesign --verify --deep --strict "build/AI Usage Bar.app"
+          ditto -c -k --keepParent "build/AI Usage Bar.app" build/AI-Usage-Bar.zip
+          cd build && shasum -a 256 AI-Usage-Bar.zip > AI-Usage-Bar.zip.sha256
+      - run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes build/AI-Usage-Bar.zip build/AI-Usage-Bar.zip.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

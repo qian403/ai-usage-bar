@@ -18,7 +18,7 @@ scripts/install.sh
 
 ## 終端機狀態列
 
-app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/status.json`（沒有憑證；開啟「隱藏個人資訊」時也沒有 email）。內附的 `aiusage` 印出一行，例如 `hi@ 5h 42%・週 51%`；加 `--all` 列出全部帳號，加 `--others` 只列出其他帳號。讀數超過一天就不輸出。
+app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/status.json`（沒有憑證；開啟「隱藏個人資訊」時也沒有 email）。內附的 `aiusage` 印出一行，例如 `you@ 5h 42%・週 51%`；加 `--all` 列出全部帳號，加 `--others` 只列出其他帳號。讀數超過一天就不輸出。
 
 ```sh
 "/Applications/AI Usage Bar.app/Contents/Helpers/aiusage"

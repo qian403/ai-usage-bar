@@ -48,7 +48,7 @@ public struct Status: Codable, Equatable, Sendable {
         return (try? Data(contentsOf: file)).flatMap { try? decoder.decode(Status.self, from: $0) }
     }
 
-    /// 一行精簡文字，例如「hi@ 5h 42%・週 51%」。預設只輸出正在使用的帳號。
+    /// 一行精簡文字，例如「you@ 5h 42%・週 51%」。預設只輸出正在使用的帳號。
     public func line(all: Bool = false, at now: Date) -> String {
         let shown = all ? accounts : accounts.filter(\.isActive)
         return shown.compactMap { item -> String? in
