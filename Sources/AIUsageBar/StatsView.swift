@@ -230,8 +230,7 @@ private struct UsagePage: View {
                 items.map { Bar(id: $0.id + kind.id, item: $0.id, series: kind.id, color: kind.color, date: date($0), value: Double(kind.value($0.tokens))) }
             }
         }
-        let used = Set(rows.map(\.tool)), known = Palette.toolOrder.filter(used.contains)
-        return (known + used.subtracting(known).sorted()).flatMap { tool in
+        return Set(rows.map(\.tool)).inToolOrder().flatMap { tool in
             items(tool).filter { $0.cost > 0 }
                 .map { Bar(id: $0.id + tool, item: $0.id, series: toolName(tool), color: Palette.tool(tool), date: date($0), value: $0.cost) }
         }
@@ -420,11 +419,10 @@ private struct BlocksPage: View {
     let blocks: [Block]
 
     var body: some View {
-        // 顏色跟著帳號固定下來，不隨日期篩選改變；無法歸屬的用灰色。
-        let used = Set(model.snapshot.blocks.compactMap(\.account)), listed = model.accounts.map(\.id).filter(used.contains)
-        let ids = listed + used.subtracting(listed).sorted()
+        // 順序與顏色跟著帳號固定下來，不隨日期篩選或切換登入改變；無法歸屬的用灰色。
+        let ids = Set(model.snapshot.blocks.compactMap(\.account)).sorted()
         let shown = ids.filter { id in blocks.contains { $0.account == id } }
-        let hasUnknown = blocks.contains { $0.account == nil }
+        let hasUnknown = blocks.contains { $0.account == nil }, blocks = blocks.ordered(accounts: ids)
         VStack(spacing: 16) {
             Chart(blocks) {
                 BarMark(x: .value(loc("Start"), $0.startTime), y: .value(loc("Est. cost"), $0.costUSD), width: blocks.count > 60 ? 4 : 8)

@@ -117,10 +117,10 @@ private struct TrendCard: View {
         // 範圍長時一天一根會細到看不見，改成一週一根。
         let days = Set(rows.map(\.day)), long = days.min().map { Day.date($0).timeIntervalSinceNow < -100 * 86_400 } ?? false
         let period: Period = long ? .week : .day
-        let bars = Dictionary(grouping: rows, by: \.tool).flatMap { tool, rows in
-            rows.by(period).map { Bar(id: $0.id + tool, tool: tool, date: Day.date($0.id), value: metric == .cost ? $0.cost : Double($0.total)) }
+        let bars = rows.stacked(by: period).flatMap { tool, items in
+            items.map { Bar(id: $0.id + tool, tool: tool, date: Day.date($0.id), value: metric == .cost ? $0.cost : Double($0.total)) }
         }.filter { $0.value > 0 }
-        let used = Set(bars.map(\.tool)), known = Palette.toolOrder.filter(used.contains), tools = known + used.subtracting(known).sorted()
+        let tools = Set(bars.map(\.tool)).inToolOrder()
         VStack(alignment: .leading, spacing: 10) {
             CardHeader(title: metric.label, detail: scope)
             Chart(bars) {

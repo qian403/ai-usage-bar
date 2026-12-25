@@ -52,8 +52,6 @@ enum Palette {
     ].map(dynamic)
     /// 同一家的帳號，第一個沿用 Claude 的橘色。
     static let accounts = [slots[1], slots[0], slots[2], slots[6], slots[3]]
-    static let toolOrder = ["codex", "claude", "opencode", "omp", "kilo", "antigravity", "vscode", "pi"]
-
     static func tool(_ id: String) -> Color { toolOrder.firstIndex(of: id).map { slots[$0] } ?? .gray }
 
     private static func dynamic(_ pair: (Int, Int)) -> Color {

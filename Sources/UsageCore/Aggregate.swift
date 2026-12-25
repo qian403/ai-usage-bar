@@ -37,7 +37,31 @@ public enum Period: String, CaseIterable, Sendable {
     }
 }
 
+/// 工具在圖表裡的固定順序，也決定顏色。堆疊由下往上、圖例由左往右都照這個順序。
+public let toolOrder = ["codex", "claude", "opencode", "omp", "kilo", "antigravity", "vscode", "pi"]
+
+public extension Set<String> {
+    /// 沒列在 `toolOrder` 的工具依代號排在後面。
+    func inToolOrder() -> [String] {
+        let known = toolOrder.filter(contains)
+        return known + subtracting(known).sorted()
+    }
+}
+
+public extension Sequence where Element == Block {
+    /// 依開始時間排列；同時開始的照 `accounts` 的順序，不明的帳號在最後。
+    func ordered(accounts: [String]) -> [Block] {
+        func rank(_ block: Block) -> Int { block.account.flatMap(accounts.firstIndex) ?? accounts.count }
+        return sorted { ($0.startTime, rank($0), $0.id) < ($1.startTime, rank($1), $1.id) }
+    }
+}
+
 public extension Sequence where Element == UsageRow {
+    /// 堆疊圖的資料：每個工具各期間的用量，工具的順序固定。
+    func stacked(by period: Period) -> [(tool: String, items: [Summary])] {
+        let groups = Dictionary(grouping: self, by: \.tool)
+        return Set(groups.keys).inToolOrder().map { ($0, groups[$0]!.by(period)) }
+    }
     func filtered(tool: String?, from: String, through: String) -> [UsageRow] {
         filter { (tool == nil || $0.tool == tool) && $0.day >= from && $0.day <= through }
     }
@@ -49,7 +73,8 @@ public extension Sequence where Element == UsageRow {
             let empty = make(row)
             groups[empty.id, default: empty].add(row)
         }
-        return Array(groups.values)
+        // 先依代號排，之後依用量排時，同分的先後才固定。
+        return groups.values.sorted { $0.id < $1.id }
     }
     func by(_ period: Period) -> [Summary] {
         grouped { let start = period.start(of: $0.day); return Summary(id: start, label: period == .month ? String(start.prefix(7)) : start) }.sorted { $0.id > $1.id }
