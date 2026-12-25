@@ -26,12 +26,14 @@ struct ClaudeAttribution {
     init(profiles: [ClaudeProfile], routed: [String: String] = [:]) { (self.profiles, self.routed) = (profiles, routed) }
 
     func owner(id: String?, recorded: String?) -> Owner {
-        if let id, let route = routed[id] { return route.isEmpty ? .notClaude : .account(key(route: route)) }
+        if let id, let route = routed[id] { return route.isEmpty ? .notClaude : owner(route: route) }
         guard recorded != Self.gateway else { return .unknown }
         if let recorded { return profiles.first { $0.accountID == recorded }.map { .account($0.key) } ?? .unknown }
         let known = Set(profiles.flatMap { [$0.accountID].compactMap(\.self) + $0.knownAccountIDs })
         return known.count == 1 ? profiles.first { $0.accountID == known.first }.map { .account($0.key) } ?? .unknown : .unknown
     }
+
+    func owner(route: String) -> Owner { .account(key(route: route)) }
 
     /// magpie 的寫法是「email」或「email · 組織名稱」。
     private func key(route: String) -> String {

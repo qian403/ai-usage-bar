@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// 給終端機狀態列讀的檔案。只有名稱與百分比，沒有憑證。
@@ -8,6 +9,8 @@ public struct Status: Codable, Equatable, Sendable {
         public var resetsAt: Date?
     }
     public struct Item: Codable, Equatable, Sendable {
+        /// 帳號的代號，用來比對是不是同一個帳號。是雜湊值，看不出 email。
+        public var id: String?
         public var name: String
         public var provider: String
         public var isActive: Bool
@@ -25,7 +28,7 @@ public struct Status: Codable, Equatable, Sendable {
     public init(accounts: [Account], titles: [String: String], active: String?, block: Block?) {
         self.accounts = accounts.filter { !$0.meters.isEmpty || $0.id == active }.map { account in
             let isActive = account.id == active
-            return Item(name: titles[account.id] ?? account.provider.name, provider: account.provider.rawValue, isActive: isActive,
+            return Item(id: Self.id(account.id), name: titles[account.id] ?? account.provider.name, provider: account.provider.rawValue, isActive: isActive,
                         source: account.source.label, updatedAt: account.updatedAt,
                         windows: account.meters.map { Window(name: $0.name, usedPercent: $0.usedPercent, resetsAt: $0.resetsAt) },
                         blockCostUSD: isActive ? block?.costUSD : nil, blockEndsAt: isActive ? block?.endTime : nil)
@@ -59,6 +62,23 @@ public struct Status: Codable, Equatable, Sendable {
             return Self.short(item.name) + " " + parts.joined(separator: "・") + (isFresh && age > 3600 ? "（\(shortDuration(age)) 前）" : "")
         }.joined(separator: " | ")
     }
+    /// 除了呼叫的 Claude Code 工作階段所用的帳號以外，全部列出。
+    /// 判斷不出是哪個帳號時，改為略過 app 認定正在使用的帳號。
+    public func othersLine(environment: [String: String], at now: Date) -> String { line(excluding: CurrentClaude.owner(environment: environment), at: now) }
+
+    func line(excluding owner: ClaudeAttribution.Owner, at now: Date) -> String {
+        var others = self
+        others.accounts.removeAll { item in
+            switch owner {
+            case .account(let key): item.id == Self.id(key)
+            case .unknown: item.isActive
+            case .notClaude: false
+            }
+        }
+        return others.line(all: true, at: now)
+    }
+    static func id(_ key: String) -> String { SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() }
+
     static func short(_ name: String) -> String {
         guard let at = name.firstIndex(of: "@"), at != name.startIndex, !name[..<at].contains(" ") else { return name }
         return String(name[...at])

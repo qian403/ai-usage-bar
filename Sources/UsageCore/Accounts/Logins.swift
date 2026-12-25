@@ -120,19 +120,22 @@ struct ClaudeProfile: Equatable, Sendable {
         SHA256.hash(data: Data(folder.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func all() -> [String: ClaudeProfile] {
-        func profile(_ folder: String, _ origin: String) -> ClaudeProfile {
-            let config = [".config.json", ".claude.json"].lazy.compactMap { try? Data(contentsOf: URL(filePath: "\(folder)/\($0)")) }.first
-            return ClaudeProfile(origin: origin, config: config)
-        }
+    /// 沒有指定資料夾就是預設登入，它的設定檔在 `~/.claude.json`，和指定 `~/.claude` 不同。
+    static func load(folder: String?, origin: String, home: String = NSHomeDirectory()) -> ClaudeProfile {
+        let paths = folder.map { ["\($0)/.config.json", "\($0)/.claude.json"] } ?? [home + "/.claude.json"]
+        return ClaudeProfile(origin: origin, config: paths.lazy.compactMap { try? Data(contentsOf: URL(filePath: $0)) }.first)
+    }
+
+    static func all(home: String = NSHomeDirectory()) -> [String: ClaudeProfile] {
+        func expand(_ path: String) -> String { path.replacing(/^~/, with: home) }
         func children(_ parent: String, _ suffix: String = "") -> [String] {
             ((try? FileManager.default.contentsOfDirectory(atPath: expand(parent))) ?? []).map { "\(expand(parent))/\($0)\(suffix)" }
         }
-        var result = ["": ClaudeProfile(origin: "Claude Code", config: try? Data(contentsOf: URL(filePath: expand("~/.claude.json"))))]
+        var result = ["": load(folder: nil, origin: "Claude Code", home: home)]
         let folders = ["~/.claude", "~/.config/claude"].map { (expand($0), "Claude Code（\($0)）") }
             + children("~/Library/Application Support/orca/claude-profiles", "/home").map { ($0, "Orca") }
             + children("~/.config/magpie/claude-accounts").map { ($0, "magpie") }
-        for (folder, origin) in folders where FileManager.default.fileExists(atPath: folder) { result[suffix(folder)] = profile(folder, origin) }
+        for (folder, origin) in folders where FileManager.default.fileExists(atPath: folder) { result[suffix(folder)] = load(folder: folder, origin: origin) }
         return result
     }
 }

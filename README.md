@@ -18,11 +18,17 @@ scripts/install.sh
 
 ## 終端機狀態列
 
-app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/status.json`（沒有憑證；開啟「隱藏個人資訊」時也沒有 email）。內附的 `aiusage` 印出一行，例如 `hi@ 5h 42%・週 51%`；加 `--all` 列出全部帳號。讀數超過一天就不輸出。
+app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/status.json`（沒有憑證；開啟「隱藏個人資訊」時也沒有 email）。內附的 `aiusage` 印出一行，例如 `hi@ 5h 42%・週 51%`；加 `--all` 列出全部帳號，加 `--others` 只列出其他帳號。讀數超過一天就不輸出。
 
 ```sh
 "/Applications/AI Usage Bar.app/Contents/Helpers/aiusage"
 ```
+
+`--others` 給 Claude Code 的 statusline 用：目前帳號的額度 Claude Code 自己會提供，這裡只補上其他帳號，包含 Codex 等其他家；沒有其他帳號時不輸出。「目前帳號」是呼叫它的那個工作階段所用的帳號，依繼承到的環境變數判斷，不讀 stdin：
+
+1. `ANTHROPIC_BASE_URL` 指向閘道時，帳號由閘道決定，用 `CLAUDE_CODE_SESSION_ID` 查 magpie 的紀錄。閘道把請求轉給別家時，全部列出。
+2. 沒有經過閘道時，看 `CLAUDE_CONFIG_DIR` 裡的 `.claude.json`；沒有設定就看 `~/.claude.json`。
+3. 都判斷不出來時，略過 app 認定正在使用的帳號。
 
 ## 資料方案
 

@@ -143,6 +143,69 @@ private func block(_ account: String?, _ start: String, cost: Double) -> Block {
     }
 }
 
+/// 假的家目錄：預設登入 a@o1、`~/.claude` 是 b@o2、Orca 是 a@o3（同 email 不同組織）。
+@Suite final class OtherAccounts {
+    private let home = NSTemporaryDirectory() + UUID().uuidString
+    private let orca = "/Library/Application Support/orca/claude-profiles/x/home"
+    init() throws {
+        try write("/.claude.json", config("a@example.com", "o1", "One"))
+        try write("/.claude/.claude.json", config("b@example.com", "o2", "Two"))
+        try write(orca + "/.claude.json", config("a@example.com", "o3", "Three"))
+        try write("/empty/.claude.json", "{}")
+        try write("/new/.claude.json", config("new@example.com", "o9", "Nine"))
+        try write("/.config/magpie/affinity.json", """
+        {"claude/m1|s1":{"who":"claude@a@example.com · one","at":"2026-06-15T10:00:00+08:00"},
+         "claude/m2|s1":{"who":"claude@a@example.com · three","at":"2026-06-15T11:00:00+08:00"},
+         "codex/m|s2":{"who":"codex@c@example.com","at":"2026-06-15T11:00:00+08:00"}}
+        """)
+    }
+    deinit { try? FileManager.default.removeItem(atPath: home) }
+
+    private func config(_ email: String, _ org: String, _ name: String) -> String {
+        #"{"oauthAccount":{"emailAddress":"\#(email)","organizationUuid":"\#(org)","organizationName":"\#(name)"}}"#
+    }
+    private func write(_ path: String, _ text: String) throws {
+        let file = URL(filePath: home + path)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+    }
+    /// app 認定正在使用的是 B，和多數測試裡工作階段的帳號不同。
+    private func others(_ environment: [String: String], only: Set<String> = ["A1", "B", "A3", "Codex"]) -> String {
+        let all = [("A1", "claude|a@example.com|o1", Provider.claude), ("B", "claude|b@example.com|o2", .claude),
+                   ("A3", "claude|a@example.com|o3", .claude), ("Codex", "codex|c@example.com|o4", .codex)].filter { only.contains($0.0) }
+        let status = Status(accounts: all.map { account($0.1, $0.2, [("5h", 10, 3600)]) }, titles: Dictionary(uniqueKeysWithValues: all.map { ($0.1, $0.0) }),
+                            active: "claude|b@example.com|o2", block: nil)
+        return status.line(excluding: CurrentClaude.owner(environment: environment, home: home), at: now)
+            .replacingOccurrences(of: " 5h 10%", with: "")
+    }
+
+    @Test func defaultLogin() {
+        #expect(others([:]) == "B | A3 | Codex" && others(["CLAUDE_CONFIG_DIR": ""]) == "B | A3 | Codex")
+        #expect(others(["ANTHROPIC_BASE_URL": "https://api.anthropic.com"]) == "B | A3 | Codex")
+    }
+    @Test func configFolder() {
+        #expect(others(["CLAUDE_CONFIG_DIR": home + "/.claude"]) == "A1 | A3 | Codex")
+        #expect(others(["CLAUDE_CONFIG_DIR": home + orca]) == "A1 | B | Codex")
+    }
+    @Test func unknownFallsBackToTheActiveAccount() {
+        #expect(others(["CLAUDE_CONFIG_DIR": home + "/missing"]) == "A1 | A3 | Codex")
+        #expect(others(["CLAUDE_CONFIG_DIR": home + "/empty"]) == "A1 | A3 | Codex")
+        // 知道是誰，只是 app 沒有列出它：其餘的都是其他帳號。
+        #expect(others(["CLAUDE_CONFIG_DIR": home + "/new"]) == "A1 | B | A3 | Codex")
+    }
+    @Test func onlyOneAccount() {
+        #expect(others([:], only: ["A1"]) == "" && others([:], only: ["A1", "Codex"]) == "Codex")
+    }
+    @Test func gatewayDecidesTheAccount() {
+        func gateway(_ session: String?) -> String {
+            others(["ANTHROPIC_BASE_URL": "http://127.0.0.1:3425", "CLAUDE_CONFIG_DIR": home + "/.claude"].merging(session.map { ["CLAUDE_CODE_SESSION_ID": $0] } ?? [:]) { $1 })
+        }
+        #expect(gateway("s1") == "A1 | B | Codex") // 取最近的一筆，不看設定資料夾
+        #expect(gateway("s2") == "A1 | B | A3 | Codex")
+        #expect(gateway("s3") == "A1 | A3 | Codex" && gateway(nil) == "A1 | A3 | Codex")
+    }
+}
+
 @Suite struct HourOfDay {
     @Test func everyHourIsSomeMidnight() {
         for hour in 490_000..<490_048 {
