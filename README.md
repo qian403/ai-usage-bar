@@ -1,6 +1,6 @@
 # AI Usage Bar
 
-macOS 選單列的 AI 工具用量儀表板。選單列顯示 Claude 5h 額度的已用百分比，點開看今天與全部時間的用量，統計視窗看全部時間總計、歷史、模型、專案與工作階段。
+macOS 選單列的 AI 工具用量儀表板。選單列顯示正在使用的 Claude 帳號 5h 額度已用百分比，點開看今天與全部時間的用量，統計視窗看全部時間總計、歷史、模型、專案與工作階段。
 
 ## 建置與啟動
 
@@ -11,7 +11,7 @@ scripts/build.sh
 open "build/AI Usage Bar.app"
 ```
 
-第一次啟動會讀完所有歷史紀錄，約需一到兩分鐘，之後只讀新增的部分。選單列放不下時，macOS 會把圖示收進 `«`，按住 Command 可以把它拖到右邊。
+第一次啟動會讀完所有歷史紀錄，約需一到兩分鐘，之後只讀新增的部分。選單列放不下時，macOS 會把圖示收進 `«`，按住 Command 可以把它拖到右邊；也可以再開一次 app，會直接打開統計視窗。
 
 測試：`swift test`
 
@@ -21,6 +21,7 @@ open "build/AI Usage Bar.app"
 
 - `ToolAdapter`（`Sources/UsageCore/Adapters.swift`）：每個工具一個，說明資料位置、session 屬於哪個專案。ccusage 不支援的 VS Code Chat 在這裡自行解析。
 - `ClaudeArchive`：Claude Code 紀錄的精簡副本，只有用量欄位。Claude Code 會把同一則回應寫進多個 session 檔，直接用 ccusage 會重複計算；副本統一了 id 才交給 ccusage，所以有些日子會比 `ccusage daily` 低。副本也保留已被刪除的 session 的用量。
+- `ClaudeAttribution`：5 小時區間依帳號分開計算。設定資料夾分不出帳號（多個資料夾可能共用同一份紀錄），所以看每一則回應的證據：先看 magpie 閘道的請求紀錄（有安裝才讀），再看 Claude Code 自己寫的帳號 UUID；這台 Mac 只登入過一個帳號時歸給它；都沒有就標「無法歸屬」。
 - `UsageStore`：以「天、工具、session、模型」為單位快取。更新時只重讀最近一天。
 - Claude 桌面版的本機工作階段（`audit.jsonl`）也自行解析，沒有費用資料。
 - 更新由 FSEvents 觸發，最多每 60 秒一次。
@@ -50,14 +51,14 @@ open "build/AI Usage Bar.app"
 
 帳號以「email 加組織」辨識：同一個人在同一組織的登入會合併成一列，只查一次；同一個 email 的團隊與個人方案額度不同，會分開列並加上組織名稱。Claude 的 email 來自各設定資料夾的 `.claude.json`。對不到設定資料夾、又超過 30 天沒更新的登入收在「已不使用」。
 
-端點與欄位參考 [CodexBar](https://github.com/steipete/CodexBar)（MIT，Copyright (c) 2026 Peter Steinberger），程式是另外寫的。帳號辨識規則參考 [claude-swap](https://github.com/realiti4/claude-swap)（MIT）與 [ClaudeBar](https://github.com/tddworks/ClaudeBar)（Apache-2.0）的做法，沒有使用它們的程式碼。
+端點與欄位參考 [CodexBar](https://github.com/steipete/CodexBar)（MIT，Copyright (c) 2026 Peter Steinberger），程式是另外寫的。帳號辨識規則參考 [claude-swap](https://github.com/realiti4/claude-swap)（MIT）與 [ClaudeBar](https://github.com/tddworks/ClaudeBar)（Apache-2.0）的做法；額度通知、用量上升時加快更新、用完時間預測參考 ClaudeBar，重開 app 顯示視窗參考 [Claude-Usage-Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker)（MIT），隱藏個人資訊參考 CodexBar。都只參考做法，沒有使用它們的程式碼。
 
 ## 隱私與憑證
 
 - 憑證只讀不寫，不刷新 token。過期就顯示「需要重新登入」，請回原工具登入。
 - 憑證只存在記憶體，只送到發行它的供應商。網址寫死在程式裡，不跟隨重新導向。
 - Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；預設的 ad hoc 簽章每次 build 都會改變，需要再允許一次；用固定的憑證簽章可以避免：`SIGN_IDENTITY="Apple Development" scripts/build.sh`。
-- 同一帳號最多每 10 分鐘查一次，失敗會退避到最長 1 小時。
+- 同一帳號最多每 10 分鐘查一次，用量正在上升時 5 分鐘，失敗會退避到最長 1 小時。
 - 其餘對外連線只有 [LiteLLM 公開價格表](https://github.com/BerriAI/litellm)，遇到沒有價格的模型才下載，每天最多一次。ccusage 一律以離線模式執行並關閉遙測。
 - 快取在 `~/Library/Application Support/AIUsageBar`，不含對話內容或憑證。刪除 `usage.json` 會重建；刪除 `claude` 會失去已被清除的 session 用量。
 

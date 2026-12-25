@@ -1,16 +1,17 @@
 import SwiftUI
 import UsageCore
+import UserNotifications
 
 @main
 struct AIUsageBarApp: App {
     @State private var model = UsageModel()
+    @NSApplicationDelegateAdaptor private var delegate: AppDelegate
 
     var body: some Scene {
         MenuBarExtra {
             MenuPanel().environment(model).environment(\.locale, .taiwan)
         } label: {
-            Image(systemName: "gauge.with.dots.needle.50percent")
-            Text(model.menuTitle)
+            MenuLabel(title: model.menuTitle)
         }
         .menuBarExtraStyle(.window)
 
@@ -21,6 +22,32 @@ struct AIUsageBarApp: App {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
+
+        Settings { SettingsView().environment(model).environment(\.locale, .taiwan) }
+    }
+}
+
+/// 圖示可能被 macOS 收進選單列的溢出區，所以再開一次 app 就直接打開統計視窗。
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static let reopened = Notification.Name("reopened")
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if !hasVisibleWindows { NotificationCenter.default.post(name: Self.reopened, object: nil) }
+        return true
+    }
+}
+
+private struct MenuLabel: View {
+    @Environment(\.openWindow) private var openWindow
+    let title: String
+    var body: some View {
+        HStack {
+            Image(systemName: "gauge.with.dots.needle.50percent")
+            Text(title)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AppDelegate.reopened)) { _ in
+            openWindow(id: "stats")
+            NSApp.activate()
+        }
     }
 }
 
@@ -32,6 +59,10 @@ final class UsageModel {
     private var loadingAccounts = 0
     var isLoadingAccounts: Bool { loadingAccounts > 0 }
     private(set) var menuTitle = "—"
+    /// 自訂的帳號名稱，以 `Account.id` 為鍵。
+    private(set) var accountNames = UserDefaults.standard.dictionary(forKey: "accountNames") as? [String: String] ?? [:]
+    var isPrivate = UserDefaults.standard.bool(forKey: "isPrivate") { didSet { UserDefaults.standard.set(isPrivate, forKey: "isPrivate") } }
+    private(set) var isNotifying = UserDefaults.standard.bool(forKey: "isNotifying")
     private(set) var isLoading = false
     private(set) var progress: Double?
     private(set) var error: String?
@@ -44,6 +75,8 @@ final class UsageModel {
     @ObservationIgnored private var watcher: Watcher?
     @ObservationIgnored private var localQuotas = LocalQuotas()
     @ObservationIgnored private var rawAccounts: [Account] = []
+    @ObservationIgnored private var alerts = UserDefaults.standard.data(forKey: "quotaAlerts")
+        .flatMap { try? JSONDecoder().decode(QuotaAlerts.self, from: $0) } ?? QuotaAlerts()
     @ObservationIgnored private var scheduled: Task<Void, Never>?
     private let interval: TimeInterval = 60
 
@@ -80,6 +113,58 @@ final class UsageModel {
         if filled != accounts { accounts = filled }
         let title = title(at: now)
         if title != menuTitle { menuTitle = title }
+        notify(at: now)
+    }
+
+    // MARK: 帳號
+
+    func title(of account: Account) -> String { accounts.title(of: account, names: accountNames, isPrivate: isPrivate) }
+
+    /// 區間紀錄裡的帳號代號轉成顯示名稱。帳號已不在清單裡時，代號本身就含有 email。
+    func accountTitle(_ id: String?) -> String {
+        guard let id else { return "無法歸屬" }
+        if let account = accounts.first(where: { $0.id == id }) { return title(of: account) }
+        return isPrivate ? "Claude" : id.split(separator: "|").dropFirst().first.map(String.init) ?? "Claude"
+    }
+
+    func rename(_ account: Account, to name: String) {
+        accountNames[account.id] = name.trimmingCharacters(in: .whitespaces).isEmpty ? nil : name.trimmingCharacters(in: .whitespaces)
+        UserDefaults.standard.set(accountNames, forKey: "accountNames")
+    }
+
+    /// 正在使用的 Claude 帳號：最近一次回應用的那個，沒有紀錄時用預設登入。
+    var activeClaude: Account? {
+        accounts.first { $0.id == snapshot.activeClaudeAccount } ?? accounts.first { $0.provider == .claude && $0.origins.contains("Claude Code") }
+    }
+    /// 面板上的 Claude 額度跟著正在使用的帳號走。
+    func panelQuotas(at now: Date) -> [ToolQuota] {
+        guard let active = activeClaude, let date = active.updatedAt, !active.meters.isEmpty else { return quotas.current(at: now) }
+        let claude = ToolQuota(tool: "claude", source: active.source, updatedAt: date, windows: active.meters)
+        return ([claude] + quotas.filter { $0.tool != "claude" }).current(at: now)
+    }
+
+    // MARK: 通知
+
+    func setNotifying(_ isOn: Bool) async {
+        isNotifying = isOn ? (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false : false
+        UserDefaults.standard.set(isNotifying, forKey: "isNotifying")
+        updateQuotas()
+    }
+
+    private func notify(at now: Date) {
+        guard isNotifying else { return }
+        let before = alerts
+        for alert in alerts.check(accounts, at: now) {
+            let content = UNMutableNotificationContent()
+            content.title = title(of: alert.account)
+            let name = "\(alert.account.provider.name) \(alert.meter.name)"
+            switch alert.kind {
+            case .reached: content.body = "\(name) 已用 \(Int(alert.meter.usedPercent.rounded()))%" + (alert.meter.resetsAt.map { "，\($0.countdown) 後重置" } ?? "")
+            case .reset: content.body = "\(name) 已重置"
+            }
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+        if alerts != before { UserDefaults.standard.set(try? JSONEncoder().encode(alerts), forKey: "quotaAlerts") }
     }
 
     var today: [UsageRow] {
@@ -88,8 +173,8 @@ final class UsageModel {
     }
 
     private func title(at now: Date) -> String {
-        if let used = quotas.claudeFiveHour(at: now) { return "5h \(Int(used.rounded()))%" }
-        if let block = snapshot.currentBlock(at: now) { return block.costUSD.money }
+        if let used = panelQuotas(at: now).claudeFiveHour(at: now) { return "5h \(Int(used.rounded()))%" }
+        if let block = snapshot.currentBlock(at: now, account: activeClaude?.id) { return block.costUSD.money }
         return today.total().cost.money
     }
 

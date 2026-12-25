@@ -9,11 +9,11 @@ struct AccountsPage: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     let accounts = model.accounts
-                    ForEach(accounts.filter { !$0.isUnused }) { AccountCard(account: $0, title: accounts.title(of: $0), now: context.date) }
+                    ForEach(accounts.filter { !$0.isUnused }) { AccountCard(account: $0, title: model.title(of: $0), now: context.date) }
                     let unused = accounts.filter(\.isUnused)
                     if !unused.isEmpty {
                         DisclosureGroup("已不使用（\(unused.count)）") {
-                            ForEach(unused) { AccountCard(account: $0, title: accounts.title(of: $0), now: context.date) }.padding(.top, 8)
+                            ForEach(unused) { AccountCard(account: $0, title: model.title(of: $0), now: context.date) }.padding(.top, 8)
                         }
                         .foregroundStyle(.secondary)
                     }
@@ -43,6 +43,8 @@ private struct AccountCard: View {
     let account: Account
     let title: String
     let now: Date
+    @State private var isRenaming = false
+    @State private var name = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -54,7 +56,7 @@ private struct AccountCard: View {
                             Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize()
                         }
                     }
-                    Text(details).font(.callout).foregroundStyle(.secondary).truncationMode(.middle).help(details)
+                    if !details.isEmpty { Text(details).font(.callout).foregroundStyle(.secondary).truncationMode(.middle).help(details) }
                 }
                 Spacer(minLength: 12)
                 status.font(.callout).foregroundStyle(.secondary).layoutPriority(1)
@@ -69,7 +71,10 @@ private struct AccountCard: View {
                                 .tint(meter.usedPercent >= 90 ? .red : Palette.slots[0])
                             Text("\(Int(meter.usedPercent.rounded()))%").frame(width: 48, alignment: .trailing)
                             Group {
-                                if let reset = meter.resetsAt {
+                                if let runsOut = Forecast(meter, at: now)?.runsOutAt {
+                                    Label(shortDuration(runsOut.timeIntervalSince(now)), systemImage: "hourglass").foregroundStyle(.orange)
+                                        .help("照目前速度會在重置前用完；\(meter.resetsAt?.countdown ?? "") 後重置")
+                                } else if let reset = meter.resetsAt {
                                     Label(shortDuration(reset.timeIntervalSince(now)), systemImage: "arrow.counterclockwise").help("重置")
                                 } else { Text("") }
                             }
@@ -85,11 +90,24 @@ private struct AccountCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quinary, in: .rect(cornerRadius: 10))
+        .contentShape(.rect)
+        .contextMenu {
+            Button("重新命名…", systemImage: "pencil") {
+                name = model.accountNames[account.id] ?? ""
+                isRenaming = true
+            }
+        }
+        .alert("重新命名", isPresented: $isRenaming) {
+            TextField(account.identity ?? account.provider.name, text: $name)
+            Button("完成") { model.rename(account, to: name) }
+            Button("取消", role: .cancel) {}
+        }
     }
 
     /// 次要資訊：哪一家、組織、登入在哪些工具。
     private var details: String {
-        ([account.identity == nil ? nil : account.provider.name, title.contains(account.organization ?? "\u{0}") ? nil : account.organization]
+        ([title == account.provider.name ? nil : account.provider.name, model.accountNames[account.id] == nil || model.isPrivate ? nil : account.identity,
+          model.isPrivate || title.contains(account.organization ?? "\u{0}") ? nil : account.organization]
             .compactMap(\.self) + [account.origins.filter { $0 != account.provider.name }.joined(separator: "、"), oldLogin])
             .filter { !$0.isEmpty }.joined(separator: " · ")
     }

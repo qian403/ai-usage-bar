@@ -66,12 +66,17 @@ struct StatsView: View {
         [span == .custom ? dates : span == .all ? Self.allTime : span.rawValue, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")
     }
 
+    private func hidingNames(_ projects: [Summary]) -> [Summary] {
+        guard model.isPrivate else { return projects }
+        return projects.enumerated().map { index, item in var item = item; item.label = "專案 \(index + 1)"; return item }
+    }
+
     @ViewBuilder private var content: some View {
         switch page {
         case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope)
         case .models: BreakdownPage(items: rows.byModel(), title: "模型")
-        case .projects: BreakdownPage(items: rows.byProject(), title: "專案")
-        case .sessions: SummaryTable(items: rows.bySession(), title: "工作階段", isSession: true)
+        case .projects: BreakdownPage(items: hidingNames(rows.byProject()), title: "專案")
+        case .sessions: SummaryTable(items: rows.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: "工作階段", isSession: true)
         case .blocks: BlocksPage(blocks: model.snapshot.blocks.filter {
             let day = Day.key($0.startTime); return day >= bounds.0 && day <= bounds.1
         })
@@ -348,27 +353,42 @@ private struct SummaryTable: View {
 // MARK: 5h 區間
 
 private struct BlocksPage: View {
+    @Environment(UsageModel.self) private var model
     let blocks: [Block]
 
     var body: some View {
+        // 顏色跟著帳號固定下來，不隨日期篩選改變；無法歸屬的用灰色。
+        let used = Set(model.snapshot.blocks.compactMap(\.account)), listed = model.accounts.map(\.id).filter(used.contains)
+        let ids = listed + used.subtracting(listed).sorted()
+        let shown = ids.filter { id in blocks.contains { $0.account == id } }
+        let hasUnknown = blocks.contains { $0.account == nil }
         VStack(spacing: 16) {
             Chart(blocks) {
                 BarMark(x: .value("開始", $0.startTime), y: .value("估算費用", $0.costUSD), width: blocks.count > 60 ? 4 : 8)
-                    .foregroundStyle(Palette.tool("claude"))
+                    .foregroundStyle(by: .value("帳號", $0.account ?? ""))
             }
+            .chartForegroundStyleScale(domain: shown + (hasUnknown ? [""] : []),
+                                       range: shown.map { Palette.accounts[ids.firstIndex(of: $0)! % Palette.accounts.count] } + (hasUnknown ? [.gray] : []))
+            .chartLegend(.hidden)
             .chartXAxis { AxisMarks { _ in AxisGridLine(); AxisValueLabel(format: .dateTime.month(.defaultDigits).day()) } }
             .chartYAxis { AxisMarks { value in AxisGridLine(); AxisValueLabel { Text((value.as(Double.self) ?? 0).axisMoney) } } }
             .frame(height: 230)
             Table(blocks.reversed()) {
+                TableColumn("帳號") { block in
+                    HStack(spacing: 6) {
+                        Circle().fill(block.account.flatMap(ids.firstIndex).map { Palette.accounts[$0 % Palette.accounts.count] } ?? .gray).frame(width: 8, height: 8)
+                        Text(model.accountTitle(block.account)).lineLimit(1).truncationMode(.middle)
+                    }
+                }.width(min: 150, ideal: 180)
                 TableColumn("開始") { block in
                     HStack {
                         Text(block.startTime, format: .stamp).monospacedDigit()
                         if block.isCurrent(at: .now) { Text("進行中").font(.caption).foregroundStyle(.secondary) }
                     }
-                }.width(min: 160)
-                TableColumn("結束") { Text($0.endTime, format: .stamp).monospacedDigit() }
-                TableColumn("Tokens") { Text($0.totalTokens.compact).monospacedDigit() }.alignment(.numeric)
-                TableColumn("估算費用") { Text($0.costUSD.money).monospacedDigit() }.alignment(.numeric)
+                }.width(min: 135)
+                TableColumn("結束") { Text($0.endTime, format: .stamp).monospacedDigit() }.width(min: 85)
+                TableColumn("Tokens") { Text($0.totalTokens.compact).monospacedDigit() }.width(min: 60).alignment(.numeric)
+                TableColumn("估算費用") { Text($0.costUSD.money).monospacedDigit() }.width(min: 70).alignment(.numeric)
             }
         }
         .padding([.horizontal, .top], 20)

@@ -6,11 +6,11 @@ struct CCUsage: Sendable {
     let config: URL
     let claudeRoot: URL
 
-    func run(_ arguments: [String], background: Bool = true) async throws -> Data {
+    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil) async throws -> Data {
         // LOG_LEVEL=0 時 stderr 只有一行錯誤，不會塞滿 pipe。
         try await runTool(binary, arguments + ["--json", "--offline", "--timezone", TimeZone.current.identifier, "--config", config.path],
                           environment: ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
-                                        "CLAUDE_CONFIG_DIR": claudeRoot.path,
+                                        "CLAUDE_CONFIG_DIR": (claudeRoot ?? self.claudeRoot).path,
                                         "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"],
                           background: background)
     }
@@ -21,8 +21,14 @@ struct CCUsage: Sendable {
     func rows(day: String, background: Bool) async throws -> [UsageRow] {
         try Self.decodeSessions(await run(["session", "--since", day, "--until", day], background: background), day: day)
     }
-    func blocks(recent: Bool) async throws -> [Block] {
-        try Self.decodeBlocks(await run(["blocks"] + (recent ? ["--recent"] : [])))
+    /// 每個帳號的紀錄各自計算。
+    func blocks(_ part: ClaudeSplit.Part) async throws -> [Block] {
+        try Self.decodeBlocks(await run(["blocks"], claudeRoot: part.root)).map {
+            var block = $0
+            block.account = part.account
+            block.id = "\(part.account ?? "")|\($0.id)"
+            return block
+        }
     }
 
     // MARK: 解碼

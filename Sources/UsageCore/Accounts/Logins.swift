@@ -92,11 +92,20 @@ struct ClaudeProfile: Equatable, Sendable {
     var organization: String?
     var organizationID: String?
     var plan: String?
+    var accountID: String?
+    /// 組織名稱原文，用來和其他工具的紀錄對應。
+    var fullOrganization: String?
+    /// 這個資料夾登入過的所有帳號。
+    var knownAccountIDs: [String] = []
+    var key: String { Account.key(.claude, identity: email, organizationID: organizationID, fallback: origin) }
 
     init(origin: String, config: Data? = nil) {
         self.origin = origin
         guard let config, let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
               let account = json["oauthAccount"] as? [String: Any] else { return }
+        accountID = account["accountUuid"] as? String
+        fullOrganization = account["organizationName"] as? String
+        knownAccountIDs = (json["knownAccounts"] as? [String: Any]).map { Array($0.keys) } ?? []
         email = account["emailAddress"] as? String
         organizationID = account["organizationUuid"] as? String
         // 個人帳號的組織名稱是自動產生的「<email>'s Organization」，沒有資訊量。

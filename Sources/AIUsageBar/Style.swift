@@ -39,6 +39,8 @@ enum Palette {
         (0x257DE0, 0x338CED), (0xF47230, 0xE76624), (0x00B894, 0x00A888), (0xF2A600, 0xD28E05),
         (0xEE7FAC, 0xE24D8B), (0x008A17, 0x0AAC23), (0x6A4CE2, 0x9887EF), (0xEC4647, 0xEB6263),
     ].map(dynamic)
+    /// 同一家的帳號，第一個沿用 Claude 的橘色。
+    static let accounts = [slots[1], slots[0], slots[2], slots[6], slots[3]]
     static let toolOrder = ["codex", "claude", "opencode", "omp", "kilo", "antigravity", "vscode", "pi"]
 
     static func tool(_ id: String) -> Color { toolOrder.firstIndex(of: id).map { slots[$0] } ?? .gray }

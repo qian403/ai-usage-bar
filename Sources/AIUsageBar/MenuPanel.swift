@@ -8,12 +8,14 @@ struct MenuPanel: View {
     var body: some View {
         TimelineView(.everyMinute) { context in
             VStack(alignment: .leading, spacing: 14) {
-                if let block = model.snapshot.currentBlock(at: context.date) {
-                    BlockSection(block: block, now: context.date)
+                let quotas = model.panelQuotas(at: context.date), active = model.activeClaude
+                let meter = quotas.first { $0.tool == "claude" && !$0.isStale(at: context.date) }?.windows.first { $0.name == "5h" }
+                let block = model.snapshot.currentBlock(at: context.date, account: active?.id)
+                if meter != nil || block != nil {
+                    ActiveSection(title: active.map(model.title) ?? "Claude Code", meter: meter, block: block, now: context.date)
                     Divider()
                 }
-                let quotas = model.quotas.current(at: context.date)
-                ForEach(quotas) { QuotaSection(quota: $0, now: context.date) }
+                ForEach(quotas) { QuotaSection(quota: $0, hidden: meter != nil && $0.tool == "claude" ? "5h" : nil, now: context.date) }
                 if !quotas.isEmpty { Divider() }
                 TodaySection(rows: model.today, lifetime: model.snapshot.rows.total())
                 Divider()
@@ -38,37 +40,47 @@ struct MenuPanel: View {
             } else if let error = model.error {
                 Image(systemName: "exclamationmark.triangle").foregroundStyle(.secondary).help(error)
             }
+            SettingsLink { Label("設定", systemImage: "gearshape") }
+                .labelStyle(.iconOnly).buttonStyle(.borderless).help("設定")
             Button("結束", systemImage: "power") { NSApp.terminate(nil) }
                 .labelStyle(.iconOnly).buttonStyle(.borderless).help("結束")
         }
     }
 }
 
-private struct BlockSection: View {
-    let block: Block
+/// 正在使用的 Claude 帳號。有官方百分比就以它為主，本機估算的費用當輔助。
+private struct ActiveSection: View {
+    let title: String
+    let meter: Meter?
+    let block: Block?
     let now: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Claude Code 5h 區間")
+                Text("\(title) · 5h").lineLimit(1).truncationMode(.middle)
                 Spacer()
-                Text("\(block.endTime.countdown) 後重置")
+                if let reset = meter == nil ? block?.endTime : meter?.resetsAt { Text("\(reset.countdown) 後重置").fixedSize() }
             }
             .font(.caption).foregroundStyle(.secondary)
             HStack(alignment: .firstTextBaseline) {
-                Text(block.costUSD.money).font(.system(size: 30, weight: .semibold)).monospacedDigit()
+                Text(meter.map { "\(Int($0.usedPercent.rounded()))%" } ?? block?.costUSD.money ?? "").font(.system(size: 30, weight: .semibold)).monospacedDigit()
                 Spacer()
-                Text("\(block.totalTokens.compact) tokens").foregroundStyle(.secondary)
+                if let block { Text((meter == nil ? "" : block.costUSD.money + " · ") + "\(block.totalTokens.compact) tokens").foregroundStyle(.secondary) }
             }
-            ProgressView(value: block.elapsedFraction(at: now)).tint(Palette.tool("claude"))
-                .accessibilityLabel("區間已過時間")
-            HStack {
-                if let burn = block.burnRate { Label("\(burn.costPerHour.money)/h", systemImage: "flame").help("燃燒速率") }
-                Spacer()
-                if let projection = block.projection { Label("推估 \(projection.totalCost.money)", systemImage: "chart.line.uptrend.xyaxis") }
+            ProgressView(value: meter.map { min(1, $0.usedPercent / 100) } ?? block?.elapsedFraction(at: now) ?? 0).tint(Palette.tool("claude"))
+                .accessibilityLabel(meter == nil ? "區間已過時間" : "已用額度")
+            let forecast = meter.flatMap { Forecast($0, at: now) }
+            if block?.burnRate != nil || forecast != nil {
+                HStack {
+                    if let burn = block?.burnRate { Label("\(burn.costPerHour.money)/h", systemImage: "flame").help("燃燒速率") }
+                    Spacer()
+                    if let runsOut = forecast?.runsOutAt { Label("\(runsOut.countdown) 後用完", systemImage: "hourglass").foregroundStyle(.orange) }
+                    else if let forecast { Label("推估 \(Int(forecast.projectedPercent.rounded()))%", systemImage: "chart.line.uptrend.xyaxis") }
+                    else if meter == nil, let projection = block?.projection { Label("推估 \(projection.totalCost.money)", systemImage: "chart.line.uptrend.xyaxis") }
+                }
+                .font(.callout).monospacedDigit()
             }
-            .font(.callout).monospacedDigit()
         }
     }
 }
@@ -125,6 +137,8 @@ private struct TodaySection: View {
 
 private struct QuotaSection: View {
     let quota: ToolQuota
+    /// 上方已經顯示過的區間。
+    var hidden: String?
     let now: Date
 
     var body: some View {
@@ -136,7 +150,7 @@ private struct QuotaSection: View {
             }
             .font(.caption).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
-                ForEach(quota.windows) { window in
+                ForEach(quota.windows.filter { $0.name != hidden }) { window in
                     GridRow {
                         Text(window.name).frame(width: 104, alignment: .leading)
                         ProgressView(value: min(100, window.usedPercent), total: 100).tint(Palette.tool(quota.tool))

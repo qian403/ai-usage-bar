@@ -12,7 +12,14 @@ public struct Snapshot: Codable, Sendable {
     public internal(set) var codexLimits: [RateLimit] = []
     public init() {}
 
-    public func currentBlock(at now: Date) -> Block? { blocks.last { $0.isCurrent(at: now) } }
+    /// 各 Claude 帳號最近一次回應的時間。
+    public internal(set) var claudeActivity: [String: Date]? = [:]
+    /// 區間已依帳號分開；舊快取沒有這個值，要整份重算。
+    var blocksPerAccount: Bool?
+
+    /// 正在使用的帳號：最近一次回應用的那個。
+    public var activeClaudeAccount: String? { claudeActivity?.max { $0.value < $1.value }?.key }
+    public func currentBlock(at now: Date, account: String?) -> Block? { blocks.last { $0.account == account && $0.isCurrent(at: now) } }
 
     /// 以「天＋工具」為單位取代。舊紀錄可能被工具清掉而變少，這時保留先前讀到的；
     /// 近 7 天一律採用新值，因為進行中的 session 重新去重後本來就可能變少。
@@ -25,11 +32,11 @@ public struct Snapshot: Codable, Sendable {
             rows += new
         }
     }
-    mutating func merge(blocks incoming: [Block]) {
-        var byID = Dictionary(blocks.map { ($0.id, $0) }) { $1 }
-        for id in byID.keys { byID[id]?.isActive = false }
-        for block in incoming where block.isActive || block.totalTokens >= byID[block.id]?.totalTokens ?? 0 { byID[block.id] = block }
-        blocks = byID.values.sorted { $0.startTime < $1.startTime }
+    /// `since` 之後的區間整批換掉，因為歸屬可能晚一點才確定；nil 表示全部重算。
+    mutating func merge(blocks incoming: [Block], since: Date?) {
+        let kept = since.map { since in blocks.filter { $0.startTime < since } } ?? []
+        blocks = (kept.map { var block = $0; block.isActive = false; return block } + incoming.filter { $0.startTime >= since ?? .distantPast })
+            .sorted { $0.startTime < $1.startTime }
     }
 }
 
@@ -40,6 +47,7 @@ public actor UsageStore {
     private let engine: CCUsage
     private let pricing: Pricing
     private let archive: ClaudeArchive
+    private var routes: RouteLog
     private var snapshot = Snapshot()
     private var cacheURL: URL { directory.appending(path: "usage.json") }
 
@@ -47,6 +55,7 @@ public actor UsageStore {
         self.directory = directory
         pricing = Pricing(directory: directory)
         archive = ClaudeArchive(directory: directory)
+        routes = RouteLog(directory: directory)
         engine = CCUsage(binary: binary, config: pricing.configURL, claudeRoot: archive.root)
     }
 
@@ -65,7 +74,7 @@ public actor UsageStore {
         if rebuild {
             // 先讀今天和目前區間，其餘由新到舊分批，畫面不必等全部讀完。
             try await read([today], background: false)
-            snapshot.merge(blocks: try await engine.blocks(recent: false))
+            try await readBlocks(all: false)
             snapshot.timeZone = TimeZone.current.identifier
             progress(0, snapshot)
             let days = try await engine.days().reversed()
@@ -84,7 +93,7 @@ public actor UsageStore {
         }
 
         // 必須在定價之後讀，區間費用才會用到同一份價格。
-        snapshot.merge(blocks: try await engine.blocks(recent: !rebuild && priced.isEmpty))
+        try await readBlocks(all: rebuild || !priced.isEmpty || snapshot.blocksPerAccount != true)
         readRecords(all: rebuild)
         snapshot.codexLimits = CodexLimits.latest()
         (snapshot.engine, snapshot.timeZone, snapshot.lastDay) = (Self.engineVersion, TimeZone.current.identifier, today)
@@ -115,6 +124,22 @@ public actor UsageStore {
         for (day, rows) in results {
             snapshot.merge(day: day, rows.map { var row = $0; row.project = known[$0.tool + $0.session]; return row })
         }
+    }
+
+    private func readBlocks(all: Bool) async throws {
+        // 多讀幾天再只取最近兩天，區間的起點才不會因為前文被截掉而改變。
+        let now = Date(), day: TimeInterval = 86_400
+        var log = routes
+        let routed = try await log.update()
+        routes = log
+        let attribution = ClaudeAttribution(profiles: Array(ClaudeProfile.all().values), routed: routed)
+        let parts = try ClaudeSplit.write(from: archive.projects, to: directory.appending(path: "claude-accounts"),
+                                          since: all ? nil : now - 8 * day, attribution: attribution)
+        var blocks: [Block] = []
+        for part in parts { blocks += try await engine.blocks(part) }
+        snapshot.merge(blocks: blocks, since: all ? nil : now - 2 * day)
+        if all { snapshot.blocksPerAccount = true }
+        for part in parts { if let account = part.account { snapshot.claudeActivity = (snapshot.claudeActivity ?? [:]).merging([account: part.lastActivity]) { max($0, $1) } } }
     }
 
     private func readRecords(all: Bool) {

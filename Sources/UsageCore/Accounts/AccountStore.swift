@@ -19,6 +19,8 @@ public actor AccountStore {
     private var backoffs: [String: Backoff] = [:]
     private var last: [String: Account] = [:]
     private var attemptedAt: [String: Date] = [:]
+    /// 剛才用量有上升的帳號，更新間隔縮短一半。
+    private var rising: Set<String> = []
     private let session = URLSession(configuration: .private, delegate: NoRedirects(), delegateQueue: nil)
 
     public init() {}
@@ -74,10 +76,11 @@ public actor AccountStore {
         return order.compactMap { groups[$0] }
     }
 
-    /// 同一帳號自動更新至少隔 10 分鐘，手動至少隔 1 分鐘。
+    /// 同一帳號自動更新至少隔 10 分鐘，用量正在上升的隔 5 分鐘，手動至少隔 1 分鐘。
     public func refresh(_ scope: Scope, manual: Bool = false) async -> [Account] {
-        let now = Date(), interval: TimeInterval = manual ? 60 : 590
+        let now = Date()
         func isDue(_ id: String) -> Bool {
+            let interval: TimeInterval = manual ? 60 : rising.contains(id) ? 290 : 590
             guard now.timeIntervalSince(attemptedAt[id] ?? .distantPast) > interval else { return false }
             attemptedAt[id] = now
             return true
@@ -152,6 +155,8 @@ public actor AccountStore {
             let (data, response) = try await session.data(for: request)
             let http = response as? HTTPURLResponse, status = http?.statusCode ?? 0
             if status == 200, let report = QuotaAPI.parse(login.provider, data) {
+                let before = Dictionary(account.meters.map { ($0.name, $0.usedPercent) }) { $1 }
+                if report.meters.contains(where: { $0.usedPercent >= (before[$0.name] ?? 100) + 1 }) { rising.insert(id) } else { rising.remove(id) }
                 account.apply(report, at: now)
                 backoffs[id] = nil
                 return

@@ -95,10 +95,10 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
     @Test func onlyLatestReadBlockStaysActive() throws {
         var snapshot = Snapshot()
         let blocks = try CCUsage.decodeBlocks(fixture("blocks.json"))
-        snapshot.merge(blocks: blocks)
-        snapshot.merge(blocks: [blocks[0]])
+        snapshot.merge(blocks: blocks, since: nil)
+        snapshot.merge(blocks: [], since: blocks[1].startTime + 1)
         #expect(snapshot.blocks.count == 2)
-        #expect(snapshot.currentBlock(at: parseISO("2026-01-02T12:00:00Z")!) == nil)
+        #expect(snapshot.currentBlock(at: parseISO("2026-01-02T12:00:00Z")!, account: nil) == nil)
     }
     @Test func pricingOverridesMatchExactNameOnly() {
         let table: [String: Any] = ["model-new": ["input_cost_per_token": 1e-6, "cache_read_input_token_cost": 1e-7, "mode": "chat"],
@@ -135,7 +135,8 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
     }
 
     @Test func keepsUsageOnlyAndUnifiesRequestID() throws {
-        let slim = ClaudeArchive.slim(Data((line("a", request: "r") + line("a") + "{\"type\":\"user\",\"message\":{\"content\":\"\\\"usage\\\"\"}}\n").utf8))
+        var owner: String?
+        let slim = ClaudeArchive.slim(Data((line("a", request: "r") + line("a") + "{\"type\":\"user\",\"message\":{\"content\":\"\\\"usage\\\"\"}}\n").utf8), owner: &owner)
         let text = String(decoding: slim, as: UTF8.self), lines = text.split(separator: "\n")
         #expect(lines.count == 2 && lines[0] == lines[1])
         #expect(!text.contains("祕密") && text.contains("\"requestId\":\"a\""))
@@ -389,5 +390,142 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         let line = #"{"type":"assistant","_audit_timestamp":"2026-01-02T00:00:00Z","message":{"id":"m","model":"x","usage":{"input_tokens":1,"output_tokens":OUT,"cache_read_input_tokens":3}}}"#
         let rows = ClaudeDesktop.parse(Data((line.replacing("OUT", with: "1") + "\n" + line.replacing("OUT", with: "5") + "\n{}\n").utf8), session: "s")
         #expect(rows.count == 1 && rows[0].tokens == Tokens(input: 1, output: 5, cacheRead: 3) && rows[0].cost == nil)
+    }
+}
+
+@Suite struct ClaudeAccounts {
+    private func profile(_ origin: String, _ email: String, org: String, name: String, uuid: String, known: [String] = []) -> ClaudeProfile {
+        let known = known.map { "\"\($0)\":{}" }.joined(separator: ",")
+        return ClaudeProfile(origin: origin, config: Data("""
+        {"oauthAccount":{"emailAddress":"\(email)","organizationUuid":"\(org)","organizationName":"\(name)","accountUuid":"\(uuid)"},"knownAccounts":{\(known)}}
+        """.utf8))
+    }
+    private let a = "00000000-0000-0000-0000-00000000000a", b = "00000000-0000-0000-0000-00000000000b"
+    private var work: ClaudeProfile { profile("Claude Code", "a@example.com", org: "o1", name: "Acme", uuid: a) }
+    private var home: ClaudeProfile { profile("Orca", "b@example.com", org: "o2", name: "b@example.com's Organization", uuid: b) }
+
+    @Test func evidenceOrder() {
+        let attribution = ClaudeAttribution(profiles: [work, home], routed: ["m1": "b@example.com", "m2": "", "m3": "A@example.com · acme", "m4": "c@example.com"])
+        #expect(attribution.owner(id: "m1", recorded: a) == .account(home.key)) // 閘道紀錄優先於登入的帳號
+        #expect(attribution.owner(id: "m2", recorded: a) == .notClaude)
+        #expect(attribution.owner(id: "m3", recorded: nil) == .account(work.key))
+        #expect(attribution.owner(id: "m4", recorded: nil) == .account("claude|c@example.com|"))
+        #expect(attribution.owner(id: "x", recorded: b) == .account(home.key))
+        #expect(attribution.owner(id: "x", recorded: ClaudeAttribution.gateway) == .unknown)
+        #expect(attribution.owner(id: "x", recorded: "00000000-0000-0000-0000-0000000000ff") == .unknown)
+        #expect(attribution.owner(id: "x", recorded: nil) == .unknown) // 有兩個帳號就不猜
+    }
+    @Test func onlyAccountEverUsedIsSafeToAssume() {
+        #expect(ClaudeAttribution(profiles: [work]).owner(id: "x", recorded: nil) == .account(work.key))
+        #expect(ClaudeAttribution(profiles: [work]).owner(id: "x", recorded: ClaudeAttribution.gateway) == .unknown)
+        let switched = profile("Claude Code", "a@example.com", org: "o1", name: "Acme", uuid: a, known: [a, b])
+        #expect(ClaudeAttribution(profiles: [switched]).owner(id: "x", recorded: nil) == .unknown)
+        #expect(ClaudeAttribution(profiles: []).owner(id: "x", recorded: nil) == .unknown)
+    }
+    @Test func sameEmailTwoOrganizationsNeedsTheName() {
+        let own = profile("Orca", "a@example.com", org: "o9", name: "Home", uuid: a)
+        let attribution = ClaudeAttribution(profiles: [work, own], routed: ["m1": "a@example.com · Home", "m2": "a@example.com"])
+        #expect(attribution.owner(id: "m1", recorded: nil) == .account(own.key))
+        #expect(attribution.owner(id: "m2", recorded: nil) == .account("claude|a@example.com|")) // 分不出哪個組織，不併進任何一個
+    }
+    @Test func gatewayLog() {
+        let log = """
+        {"agent":"claude","provider":"claude","providerAccount":"a@example.com · Acme","response_id":"m1"}
+        {"agent":"claude","provider":"other","response_id":"m2"}
+        {"agent":"omp","provider":"claude","providerAccount":"a@example.com","response_id":"m3"}
+        {"agent":"claude","provider":"claude","response_id":"m4"}
+        壞掉的一行
+        """
+        #expect(ClaudeAttribution.parseRoutes(Data(log.utf8)) == ["m1": "a@example.com · Acme", "m2": ""])
+    }
+
+    private func reply(_ id: String, _ time: String) -> String {
+        "{\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-01-02T\(time):00Z\",\"message\":{\"id\":\"\(id)\",\"model\":\"m\",\"usage\":{\"input_tokens\":1}}}\n"
+    }
+    private func login(_ uuid: String) -> String { "{\"type\":\"session-owner\",\"accountUuid\":\"\(uuid)\"}\n" }
+
+    /// 兩個資料夾連到同一處，同一個 session 中途換帳號，再加上一段經過閘道的請求。
+    @Test func sharedFolderWithAccountSwitch() async throws {
+        let base = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString), manager = FileManager.default
+        defer { try? manager.removeItem(at: base) }
+        let file = base.appending(path: "one/projects/-p/s.jsonl")
+        try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try manager.createDirectory(at: base.appending(path: "two"), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: base.appending(path: "two/projects"), withDestinationURL: base.appending(path: "one/projects"))
+        let archive = ClaudeArchive(sources: [base.appending(path: "one/projects").path], directory: base)
+        let first = login(a) + reply("m1", "01:00") + login(b) + reply("m2", "02:00")
+        try first.write(to: file, atomically: true, encoding: .utf8)
+        try archive.update()
+        // 帳號狀態要能跨次讀取接續
+        try (first + reply("m3", "03:00") + login("ANTHROPIC_AUTH_TOKEN") + reply("m4", "04:00") + reply("m5", "05:00")).write(to: file, atomically: true, encoding: .utf8)
+        try archive.update()
+
+        func split() throws -> [String: Int] {
+            let attribution = ClaudeAttribution(profiles: [work, home], routed: ["m4": "a@example.com · Acme"])
+            return try ClaudeSplit.write(from: archive.projects, to: base.appending(path: "split"), since: nil, attribution: attribution).reduce(into: [:]) {
+                $0[$1.account ?? "?"] = try String(contentsOf: $1.root.appending(path: "projects/-p/s.jsonl"), encoding: .utf8).split(separator: "\n").count
+            }
+        }
+        #expect(try split() == [work.key: 2, home.key: 2, "?": 1])
+        #expect(try split() == [work.key: 2, home.key: 2, "?": 1]) // 重跑不會累加
+    }
+    @Test func blocksAndActiveAccount() throws {
+        var blocks = try CCUsage.decodeBlocks(fixture("blocks.json"))
+        blocks[1].account = "x"
+        var other = blocks[1]
+        (other.account, other.id, other.costUSD) = ("y", "y|b", 9)
+        var snapshot = Snapshot()
+        snapshot.merge(blocks: blocks + [other], since: nil)
+        let now = parseISO("2026-01-02T12:00:00Z")!
+        #expect(snapshot.currentBlock(at: now, account: "x")?.costUSD == 4 && snapshot.currentBlock(at: now, account: "y")?.costUSD == 9)
+        #expect(snapshot.currentBlock(at: now, account: nil) == nil)
+        snapshot.merge(blocks: [other], since: other.startTime) // 重新歸屬後，舊的那筆要消失
+        #expect(snapshot.blocks.map(\.account) == [nil, "y"])
+        snapshot.claudeActivity = ["x": now, "y": now + 60]
+        #expect(snapshot.activeClaudeAccount == "y")
+    }
+}
+
+@Suite struct Features {
+    private let now = Date(timeIntervalSince1970: 1_000_000)
+    private func account(_ used: Double, reset: TimeInterval? = 3600, age: TimeInterval = 0, name: String = "5h") -> Account {
+        Account(id: "1", provider: .claude, identity: "a@example.com", meters: [Meter(name, used: used, resetsAt: reset.map { now + $0 })!],
+                origins: [], updatedAt: now - age, state: .ready)
+    }
+    @Test func alertsOncePerLevelAndOnReset() {
+        var alerts = QuotaAlerts()
+        func kinds(_ account: Account, at time: Date? = nil) -> [QuotaAlerts.Kind] { alerts.check([account], at: time ?? now).map(\.kind) }
+        #expect(kinds(account(50)) == [])
+        #expect(kinds(account(81)) == [.reached(80)])
+        #expect(kinds(account(85)) == [])
+        #expect(kinds(account(96)) == [.reached(95)])
+        #expect(kinds(account(99)) == [])
+        var fresh = account(2, reset: 20_000)
+        fresh.updatedAt = now + 3700
+        #expect(kinds(fresh, at: now + 3700) == [.reset])
+        #expect(kinds(fresh, at: now + 3700) == [])
+    }
+    @Test func alertsJumpStraightToTheHighestAndIgnoreOldReadings() throws {
+        var alerts = QuotaAlerts()
+        #expect(alerts.check([account(97, age: 7200)], at: now).isEmpty)
+        #expect(alerts.check([account(97)], at: now).map(\.kind) == [.reached(95)])
+        var restored = try JSONDecoder().decode(QuotaAlerts.self, from: JSONEncoder().encode(alerts))
+        #expect(restored.check([account(98)], at: now).isEmpty) // 重開 app 不重複提醒
+    }
+    @Test func forecasts() {
+        func forecast(_ used: Double, _ reset: TimeInterval?, _ name: String = "5h") -> Forecast? { Forecast(Meter(name, used: used, resetsAt: reset.map { now + $0 })!, at: now) }
+        #expect(forecast(20, 9000)?.projectedPercent == 40 && forecast(20, 9000)?.runsOutAt == nil)
+        #expect(forecast(80, 9000)?.runsOutAt == now + 2250)
+        #expect(forecast(10, 17_900) == nil && forecast(0, 9000) == nil && forecast(10, nil) == nil && forecast(10, 9000, "Chat") == nil)
+        #expect(forecast(50, 302_400, "Fable 每週")?.projectedPercent == 100)
+    }
+    @Test func namesAndPrivacy() {
+        let one = account(1)
+        var two = account(1)
+        (two.id, two.identity) = ("2", "b@example.com")
+        let list = [one, two]
+        #expect(list.title(of: two, names: ["2": "工作"]) == "工作" && list.title(of: two, names: ["2": ""]) == "b@example.com")
+        #expect(list.map { list.title(of: $0, isPrivate: true) } == ["Claude 1", "Claude 2"] && [one].title(of: one, isPrivate: true) == "Claude")
+        #expect(list.title(of: two, names: ["2": "工作"], isPrivate: true) == "工作")
     }
 }

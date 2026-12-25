@@ -26,6 +26,13 @@ public struct ToolQuota: Hashable, Sendable, Identifiable {
     var organizationID: String?
     public var id: String { tool }
 
+    public init(tool: String, source: QuotaSource, updatedAt: Date, windows: [Meter]) {
+        self.init(tool: tool, source: source, updatedAt: updatedAt, windows: windows, organizationID: nil)
+    }
+    init(tool: String, source: QuotaSource, updatedAt: Date, windows: [Meter], organizationID: String?) {
+        (self.tool, self.source, self.updatedAt, self.windows, self.organizationID) = (tool, source, updatedAt, windows, organizationID)
+    }
+
     /// 已過重置時間的讀數不再成立，不能顯示。
     public func current(at now: Date) -> ToolQuota? {
         let live = windows.filter { $0.isValid(at: now) }
@@ -142,6 +149,26 @@ enum OrcaQuota {
                 return Meter(name, used: used, resetsAt: Date(timeIntervalSince1970: reset))
             }
             return windows.isEmpty ? nil : ToolQuota(tool: tool, source: .cache("Orca"), updatedAt: updated, windows: windows)
+        }
+    }
+}
+
+/// 照目前速度，到重置時會用到多少。
+public struct Forecast: Equatable, Sendable {
+    public var projectedPercent: Double
+    /// 會在重置前用完時才有。
+    public var runsOutAt: Date?
+
+    /// 區間剛開始時速度還沒有意義，過了 5% 才估。
+    public init?(_ meter: Meter, at now: Date) {
+        guard let reset = meter.resetsAt, reset > now, meter.usedPercent > 0 else { return nil }
+        let length: TimeInterval
+        if meter.name.hasSuffix("5h") { length = 18_000 } else if meter.name.hasSuffix("每週") { length = 604_800 } else { return nil }
+        let elapsed = length - reset.timeIntervalSince(now)
+        guard elapsed >= length * 0.05 else { return nil }
+        projectedPercent = meter.usedPercent * length / elapsed
+        if projectedPercent > 100, meter.usedPercent < 100 {
+            runsOutAt = now + elapsed * (100 - meter.usedPercent) / meter.usedPercent
         }
     }
 }

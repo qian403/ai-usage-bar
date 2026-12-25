@@ -10,6 +10,7 @@ struct ClaudeArchive {
     let root: URL
     var projects: URL { root.appending(path: "projects") }
     private var stateURL: URL { root.appending(path: "offsets.json") }
+    private var ownersURL: URL { root.appending(path: "owners.json") }
 
     init(sources: [String] = ["~/.claude/projects", "~/.config/claude/projects"], directory: URL) {
         self.sources = sources.map { URL(filePath: expand($0)) }
@@ -20,7 +21,8 @@ struct ClaudeArchive {
         let manager = FileManager.default
         try manager.createDirectory(at: projects, withIntermediateDirectories: true)
         var offsets = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: stateURL))) ?? [:]
-        let before = offsets
+        var owners = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: ownersURL))) ?? [:]
+        let before = offsets, ownersBefore = owners
         for source in sources {
             guard let paths = manager.enumerator(atPath: source.path) else { continue }
             for case let relative as String in paths where relative.hasSuffix(".jsonl") {
@@ -32,11 +34,12 @@ struct ClaudeArchive {
                 defer { try? handle.close() }
                 try handle.seek(toOffset: UInt64(start))
                 guard let data = try handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { continue }
-                let slim = Self.slim(data[...end])
+                let slim = Self.slim(data[...end], owner: &owners[relative])
                 if !slim.isEmpty { try append(slim, to: projects.appending(path: relative)) }
                 offsets[relative] = start + data.distance(from: data.startIndex, to: end) + 1
             }
         }
+        if owners != ownersBefore { try JSONEncoder().encode(owners).write(to: ownersURL, options: .atomic) }
         if offsets != before { try JSONEncoder().encode(offsets).write(to: stateURL, options: .atomic) }
     }
 
@@ -48,16 +51,28 @@ struct ClaudeArchive {
         try handle.write(contentsOf: data)
     }
 
-    static func slim(_ data: Data) -> Data {
-        let marker = Data(#""usage""#.utf8)
+    /// `owner` 是目前這段紀錄的帳號 UUID，跨次讀取要接續。它寫在回應之前的 `session-owner` 裡。
+    static func slim(_ data: Data, owner: inout String?) -> Data {
+        let marker = Data(#""usage""#.utf8), ownerMarker = Data(#""session-owner""#.utf8), routeMarker = Data(#""api-request-route""#.utf8)
         var output = Data()
-        for line in data.split(separator: UInt8(ascii: "\n")) where line.range(of: marker) != nil {
-            guard let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            if line.count < 1000, line.range(of: ownerMarker) != nil || line.range(of: routeMarker) != nil,
+               let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
+                switch entry["type"] as? String {
+                // 用環境變數指定 token 時，這裡記的是變數名稱而不是 UUID。
+                case "session-owner": owner = (entry["accountUuid"] as? String).map { UUID(uuidString: $0) == nil ? ClaudeAttribution.gateway : $0 }
+                case "api-request-route" where entry["provider"] as? String == "customEndpoint": owner = ClaudeAttribution.gateway
+                case "api-request-route" where entry["provider"] as? String == "anthropic" && owner == ClaudeAttribution.gateway: owner = nil
+                default: break
+                }
+            }
+            guard line.range(of: marker) != nil, let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let message = entry["message"] as? [String: Any], message["usage"] is [String: Any] else { continue }
             var kept = entry.filter { ["type", "timestamp", "sessionId", "version", "cwd", "isSidechain", "costUSD",
                                        "isApiErrorMessage", "forkedFrom", "requestId"].contains($0.key) }
             kept["message"] = message.filter { ["id", "model", "usage", "role", "type"].contains($0.key) }
             if let id = message["id"] as? String { kept["requestId"] = id }
+            if let owner { kept["account"] = owner }
             guard let json = try? JSONSerialization.data(withJSONObject: kept, options: [.sortedKeys, .withoutEscapingSlashes]) else { continue }
             output += json + [UInt8(ascii: "\n")]
         }

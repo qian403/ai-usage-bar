@@ -49,6 +49,8 @@ public struct Block: Codable, Hashable, Sendable, Identifiable {
     public var totalTokens: Int
     public var burnRate: BurnRate?
     public var projection: Projection?
+    /// 帳號代號，和 `Account.id` 相同；nil 是無法歸屬。
+    public var account: String?
 
     public func isCurrent(at now: Date) -> Bool { isActive && !isGap && endTime > now }
     public func elapsedFraction(at now: Date) -> Double {

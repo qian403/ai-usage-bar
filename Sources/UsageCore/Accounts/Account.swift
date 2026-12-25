@@ -115,10 +115,17 @@ public extension [Account] {
             return account
         }
     }
-    /// 主標題：email 或帳號名稱。同一家有兩個一樣的才加上組織名稱。
-    func title(of account: Account) -> String {
+    /// 主標題：自訂名稱，其次是 email 或帳號名稱。同一家有兩個一樣的才加上組織名稱。
+    /// 隱藏個人資訊時改用編號，自訂名稱仍然顯示。
+    func title(of account: Account, names: [String: String] = [:], isPrivate: Bool = false) -> String {
+        if let name = names[account.id], !name.isEmpty { return name }
         guard let identity = account.identity else { return account.provider.name }
-        let isShared = filter { $0.provider == account.provider && $0.identity?.lowercased() == identity.lowercased() }.count > 1
+        let peers = filter { $0.provider == account.provider }
+        if isPrivate {
+            guard peers.count > 1, let index = peers.firstIndex(where: { $0.id == account.id }) else { return account.provider.name }
+            return "\(account.provider.name) \(index + 1)"
+        }
+        let isShared = peers.filter { $0.identity?.lowercased() == identity.lowercased() }.count > 1
         return isShared ? "\(identity) · \(account.organization ?? "個人")" : identity
     }
 }
