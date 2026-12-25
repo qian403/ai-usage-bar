@@ -104,6 +104,8 @@ final class UsageModel {
     private(set) var updatedAt: Date?
     /// 每次有新資料就加一，讓檢視知道要重算。
     private(set) var revision = 0
+    /// 拖曳卡片時先不換資料，免得所有卡片一起重算而卡住。
+    @ObservationIgnored var isPaused = false
 
     @ObservationIgnored private let store: UsageStore
     @ObservationIgnored private let accountStore = AccountStore()
@@ -363,9 +365,15 @@ final class UsageModel {
 
     private func updateAccounts(_ work: (AccountStore) async -> [Account]) async {
         loadingAccounts += 1
-        rawAccounts = await work(accountStore)
+        let new = await work(accountStore)
+        await resumed()
+        rawAccounts = new
         loadingAccounts -= 1
         updateQuotas()
+    }
+
+    private func resumed() async {
+        while isPaused { try? await Task.sleep(for: .milliseconds(200)) }
     }
 
     /// 檔案變動後更新，最多每 60 秒一次。
@@ -387,13 +395,15 @@ final class UsageModel {
             updateQuotas()
         }
         do {
-            snapshot = try await store.refresh(full: full) { value, partial in
+            let new = try await store.refresh(full: full) { value, partial in
                 Task { @MainActor in
-                    guard self.isLoading else { return }
+                    guard self.isLoading, !self.isPaused else { return }
                     (self.progress, self.snapshot) = (value, partial)
                     self.revision += 1
                 }
             }
+            await resumed()
+            snapshot = new
             revision += 1
             error = nil
             Task {

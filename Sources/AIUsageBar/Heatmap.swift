@@ -28,34 +28,43 @@ struct HourHeatmap: View {
     let grid: [[Int]]
     private static var days: [String] { Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols) }
     private static func moment(_ day: Int, _ hour: Int) -> String { "\(Calendar.mondayFirst.weekdays(\.shortStandaloneWeekdaySymbols)[day]) \(hour):00" }
+    private static let gutter = 21.0, row = 21.0
+    private static func pitch(_ width: Double) -> Double { max(4, (width + 3 - gutter) / 24) }
+    @State private var width = 0.0
     @State private var hovered: (day: Int, hour: Int)?
 
     var body: some View {
         let scale = HeatScale(grid.joined().map(Double.init))
         VStack(alignment: .leading, spacing: 10) {
             HeatmapHeader(title: title, reading: hovered.map { "\(Self.moment($0.day, $0.hour)) · \(grid[$0.day][$0.hour].compact) tokens" } ?? detail)
-            Grid(horizontalSpacing: 3, verticalSpacing: 3) {
-                ForEach(0..<7, id: \.self) { day in
-                    GridRow {
-                        Text(Self.days[day]).font(.caption).foregroundStyle(.secondary).frame(width: 18)
-                        ForEach(0..<24, id: \.self) { hour in
-                            let value = grid[day][hour]
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(value == 0 ? AnyShapeStyle(.quaternary) : AnyShapeStyle(Palette.slots[0].opacity(scale.level(Double(value)))))
-                                .overlay { if hovered?.day == day && hovered?.hour == hour { RoundedRectangle(cornerRadius: 3).stroke(.primary) } }
-                                .frame(maxWidth: .infinity).frame(height: 18)
-                                .onHover { hovered = $0 ? (day, hour) : (hovered?.day == day && hovered?.hour == hour ? nil : hovered) }
-                                .accessibilityLabel(Self.moment(day, hour))
-                                .accessibilityValue("\(value.compact) tokens")
-                        }
+            // 畫在同一張圖上：168 個格子各自是一個 view 的話，拖曳和縮放時很慢。
+            Canvas { context, size in
+                let pitch = Self.pitch(size.width)
+                for (day, name) in Self.days.enumerated() {
+                    context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.row * Double(day) + 9))
+                    for hour in 0..<24 {
+                        let cell = Path(roundedRect: CGRect(x: Self.gutter + pitch * Double(hour), y: Self.row * Double(day), width: pitch - 3, height: Self.row - 3), cornerRadius: 3)
+                        let value = Double(grid[day][hour])
+                        context.fill(cell, with: value > 0 ? .color(Palette.slots[0].opacity(scale.level(value))) : .style(.quaternary))
+                        if hovered?.day == day && hovered?.hour == hour { context.stroke(cell, with: .style(.primary)) }
                     }
                 }
-                GridRow {
-                    Text("")
-                    ForEach(0..<24, id: \.self) { hour in
-                        Text(hour % 3 == 0 ? "\(hour)" : "").font(.caption).monospacedDigit().foregroundStyle(.secondary).fixedSize().frame(maxWidth: .infinity)
-                    }
+                for hour in stride(from: 0, to: 24, by: 3) {
+                    context.draw(Text("\(hour)").font(.caption).monospacedDigit().foregroundStyle(.secondary),
+                                 at: CGPoint(x: Self.gutter + pitch * (Double(hour) + 0.5) - 1.5, y: Self.row * 7 + 7))
                 }
+            }
+            .frame(height: Self.row * 7 + 14)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
+            .onContinuousHover { phase in
+                guard case .active(let point) = phase, point.x >= Self.gutter, point.y >= 0 else { return hovered = nil }
+                let hour = Int((point.x - Self.gutter) / Self.pitch(width)), day = Int(point.y / Self.row)
+                hovered = hour < 24 && day < 7 ? (day, hour) : nil
+            }
+            .accessibilityLabel(title)
+            .accessibilityChildren {
+                ForEach(0..<168, id: \.self) { Text(Self.moment($0 / 24, $0 % 24)).accessibilityValue("\(grid[$0 / 24][$0 % 24].compact) tokens") }
             }
         }
     }
