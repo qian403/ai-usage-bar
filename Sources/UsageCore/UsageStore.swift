@@ -5,7 +5,8 @@ public struct Snapshot: Codable, Sendable {
     var engine = ""
     var timeZone = ""
     var lastDay: String?
-    var vscodeRead = Date.distantPast
+    /// 自行解析的工具各自上次讀到哪裡。
+    var recordsRead: [String: Date]? = [:]
     public internal(set) var rows: [UsageRow] = []
     public internal(set) var blocks: [Block] = []
     public internal(set) var codexLimits: [RateLimit] = []
@@ -76,7 +77,7 @@ public actor UsageStore {
             try await read(Day.range(from: snapshot.lastDay!, through: today), background: true)
         }
 
-        let unpriced = snapshot.rows.filter { $0.cost == nil && $0.tool != "vscode" }
+        let unpriced = snapshot.rows.filter { $0.cost == nil && !["vscode", "claude-app"].contains($0.tool) }
         let priced = await pricing.update(missing: Set(unpriced.map(\.model)))
         if !priced.isEmpty {
             try await read(Set(unpriced.filter { priced.contains(Pricing.bareName($0.model)) }.map(\.day)).sorted(), background: true)
@@ -84,7 +85,7 @@ public actor UsageStore {
 
         // 必須在定價之後讀，區間費用才會用到同一份價格。
         snapshot.merge(blocks: try await engine.blocks(recent: !rebuild && priced.isEmpty))
-        readVSCode()
+        readRecords(all: rebuild)
         snapshot.codexLimits = CodexLimits.latest()
         (snapshot.engine, snapshot.timeZone, snapshot.lastDay) = (Self.engineVersion, TimeZone.current.identifier, today)
         try JSONEncoder().encode(snapshot).write(to: cacheURL, options: .atomic)
@@ -116,14 +117,14 @@ public actor UsageStore {
         }
     }
 
-    private func readVSCode() {
-        let start = Date()
+    private func readRecords(all: Bool) {
         for adapter in adapters {
-            let rows = adapter.records(modifiedSince: snapshot.vscodeRead)
+            let start = Date()
+            let rows = adapter.records(modifiedSince: all ? .distantPast : snapshot.recordsRead?[adapter.id] ?? .distantPast)
             let sessions = Set(rows.map(\.session))
             snapshot.rows.removeAll { $0.tool == adapter.id && sessions.contains($0.session) }
             snapshot.rows += rows
+            snapshot.recordsRead = (snapshot.recordsRead ?? [:]).merging([adapter.id: start]) { $1 }
         }
-        snapshot.vscodeRead = start
     }
 }

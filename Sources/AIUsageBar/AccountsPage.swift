@@ -1,0 +1,94 @@
+import SwiftUI
+import UsageCore
+
+struct AccountsPage: View {
+    @Environment(UsageModel.self) private var model
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    ForEach(model.accounts) { AccountCard(account: $0, now: context.date) }
+                }
+                .padding(20)
+            }
+        }
+        .overlay { if model.accounts.isEmpty { if model.isLoadingAccounts { ProgressView() } else { Text("沒有找到已登入的帳號").foregroundStyle(.secondary) } } }
+        .toolbar {
+            ToolbarItem {
+                Button("重新整理", systemImage: "arrow.clockwise") { Task { await model.refreshAccounts(.all, manual: true) } }
+                    .disabled(model.isLoadingAccounts).help("重新整理")
+            }
+        }
+        // 只在分頁開著時更新，離開就停。
+        .task {
+            while !Task.isCancelled {
+                await model.refreshAccounts(.all)
+                try? await Task.sleep(for: .seconds(600), tolerance: .seconds(30))
+            }
+        }
+    }
+}
+
+private struct AccountCard: View {
+    @Environment(UsageModel.self) private var model
+    let account: Account
+    let now: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(account.provider.name).font(.headline)
+                if let plan = account.plan {
+                    Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule)
+                }
+                Text(account.identity ?? account.origin).foregroundStyle(.secondary).truncationMode(.middle).help(account.origin)
+                Spacer(minLength: 12)
+                status.font(.callout).foregroundStyle(.secondary).layoutPriority(1)
+            }
+            .lineLimit(1)
+            if !account.meters.isEmpty {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 8) {
+                    ForEach(account.meters) { meter in
+                        GridRow {
+                            Text(meter.name).lineLimit(1).frame(width: 130, alignment: .leading).help(meter.name)
+                            ProgressView(value: min(100, meter.usedPercent), total: 100)
+                                .tint(meter.usedPercent >= 90 ? .red : Palette.slots[0])
+                            Text("\(Int(meter.usedPercent.rounded()))%").frame(width: 48, alignment: .trailing)
+                            Group {
+                                if let reset = meter.resetsAt {
+                                    Label(shortDuration(reset.timeIntervalSince(now)), systemImage: "arrow.counterclockwise").help("重置")
+                                } else { Text("") }
+                            }
+                            .font(.callout).foregroundStyle(.secondary).frame(width: 84, alignment: .trailing)
+                        }
+                    }
+                }
+                .monospacedDigit()
+                .opacity(now.timeIntervalSince(account.updatedAt ?? .distantPast) > 86_400 ? 0.5 : 1)
+            }
+            if let credits = account.credits { Text(credits).monospacedDigit().foregroundStyle(.secondary) }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quinary, in: .rect(cornerRadius: 10))
+    }
+
+    private func sourceText(_ date: Date) -> String { "\(account.source.label) · \(shortDuration(now.timeIntervalSince(date))) 前" }
+
+    @ViewBuilder private var status: some View {
+        switch account.state {
+        case .ready: if let date = account.updatedAt { Text(sourceText(date)) }
+        case .needsAuthorization: HStack(spacing: 10) {
+            if let date = account.updatedAt { Text(sourceText(date)) }
+            Button("授權讀取") { Task { await model.authorizeAccount(account.id) } }.disabled(model.isLoadingAccounts)
+        }
+        case .needsLogin: HStack(spacing: 10) {
+            if !account.meters.isEmpty, let date = account.updatedAt { Text(sourceText(date)) }
+            Label("需要重新登入", systemImage: "person.crop.circle.badge.exclamationmark")
+        }
+        case .outdated: Label("資料已過期", systemImage: "clock.badge.exclamationmark")
+        case .failed(let message): Label(message, systemImage: "exclamationmark.triangle")
+        }
+    }
+}

@@ -3,12 +3,12 @@ import SwiftUI
 import UsageCore
 
 enum Page: String, CaseIterable, Identifiable {
-    case usage = "用量", models = "模型", projects = "專案", sessions = "工作階段", blocks = "5h 區間", sources = "資料來源"
+    case usage = "用量", models = "模型", projects = "專案", sessions = "工作階段", blocks = "5h 區間", accounts = "帳號額度", sources = "資料來源"
     var id: String { rawValue }
     var icon: String {
         switch self {
         case .usage: "chart.bar"; case .models: "cpu"; case .projects: "folder"
-        case .sessions: "bubble.left.and.bubble.right"; case .blocks: "clock"; case .sources: "externaldrive"
+        case .sessions: "bubble.left.and.bubble.right"; case .blocks: "clock"; case .accounts: "person.crop.circle"; case .sources: "externaldrive"
         }
     }
 }
@@ -75,6 +75,7 @@ struct StatsView: View {
         case .blocks: BlocksPage(blocks: model.snapshot.blocks.filter {
             let day = Day.key($0.startTime); return day >= bounds.0 && day <= bounds.1
         })
+        case .accounts: AccountsPage()
         case .sources: SourcesPage(rows: model.snapshot.rows)
         }
     }
@@ -95,7 +96,7 @@ struct StatsView: View {
     }
 
     @ToolbarContentBuilder private var filters: some ToolbarContent {
-        if page != .sources {
+        if page != .sources && page != .accounts {
             ToolbarItemGroup {
                 if page != .blocks {
                     Picker("工具", selection: $tool) {
@@ -112,10 +113,10 @@ struct StatsView: View {
                 }
             }
         }
-        ToolbarItem {
+        if page != .accounts { ToolbarItem {
             Button("重新掃描", systemImage: "arrow.clockwise") { Task { await model.refresh(full: true) } }
                 .disabled(model.isLoading).help("重新掃描")
-        }
+        } }
     }
 }
 

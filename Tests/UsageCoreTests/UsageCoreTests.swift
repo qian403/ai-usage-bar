@@ -186,7 +186,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
                             line("claude|default|weekly", 10080, "[900000,54,1200000]"),
                             line("copilot|default|Chat", 43200, "[999000,1,1200000]")].joined(separator: ","))
         #expect(quotas.map(\.tool) == ["claude"])
-        #expect(quotas[0].windows.map(\.name) == ["5h", "每週"] && quotas[0].windows.map(\.usedPercent) == [12, 54])
+        #expect(quotas[0].source == .cache("Orca") && quotas[0].windows.map(\.name) == ["5h", "每週"] && quotas[0].windows.map(\.usedPercent) == [12, 54])
         #expect(quotas[0].updatedAt == Date(timeIntervalSince1970: 999_000))
         #expect(quotas.claudeFiveHour(at: now) == 12)
     }
@@ -211,13 +211,115 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect(OrcaQuota.parse(Data("{".utf8), now: now).isEmpty && OrcaQuota.parse(Data(), now: now).isEmpty)
         #expect(OrcaQuota.parse(Data(#"{"version":1,"series":[]}"#.utf8), now: now).isEmpty)
     }
-    @Test func newerCodexSourceWins() {
-        let orca = parse(line("codex|default|weekly", 10080, "[999000,14,1200000]"))
-        func own(_ read: Double) -> [RateLimit] {
-            [RateLimit(windowMinutes: 10080, usedPercent: 1, resetsAt: Date(timeIntervalSince1970: 1_200_000), observedAt: Date(timeIntervalSince1970: read))]
+    private func quota(_ source: QuotaSource, _ used: Double, age: TimeInterval, tool: String = "claude", resets: TimeInterval = 9000) -> ToolQuota {
+        ToolQuota(tool: tool, source: source, updatedAt: now - age, windows: [Meter("5h", used: used, resetsAt: now + resets)!])
+    }
+    @Test func layersFallBackInOrder() {
+        let live = quota(.live, 1, age: 60), own = quota(.snapshot("Claude Code"), 2, age: 7200), other = quota(.cache("Orca"), 3, age: 10)
+        func pick(_ list: ToolQuota...) -> Double? { ToolQuota.resolve(list, at: now).first?.windows[0].usedPercent }
+        #expect(pick(live, own, other) == 1)
+        #expect(pick(own, other) == 2) // 工具自己的快照優先於其他 app 的快取
+        #expect(pick(quota(.live, 1, age: 7200), own, other) == 2) // 即時查詢失敗太久
+        #expect(pick(quota(.snapshot("Claude Code"), 2, age: 90_000), other) == 3)
+        #expect(pick(quota(.snapshot("Claude Code"), 2, age: 100, resets: -1), other) == 3)
+        #expect(pick(quota(.snapshot("Claude Code"), 2, age: 200_000), quota(.cache("Orca"), 3, age: 300_000)) == 2)
+        #expect(pick() == nil)
+    }
+    @Test func claudeCodeOwnSnapshot() throws {
+        let json = #"{"cachedUsageUtilization":{"fetchedAtMs":1000000000,"utilization":{"five_hour":{"utilization":7,"resets_at":"2026-01-02T00:00:00.123456+00:00"},"seven_day":{"utilization":null},"limits":[{"kind":"weekly_scoped","percent":45,"resets_at":null,"scope":{"model":{"display_name":"Fable"}}}]}}}"#
+        let quota = try #require(ClaudeSnapshot.parse(Data(json.utf8)))
+        #expect(quota.updatedAt == now && quota.windows.map(\.name) == ["5h", "Fable 每週"] && quota.windows[0].resetsAt != nil)
+        #expect(ClaudeSnapshot.parse(Data("{}".utf8)) == nil)
+    }
+}
+
+@Suite struct Accounts {
+    /// 假的 JWT，沒有簽章。
+    private func jwt(_ claims: String) -> String {
+        "e30." + Data(claims.utf8).base64EncodedString().replacing("=", with: "").replacing("+", with: "-").replacing("/", with: "_") + ".x"
+    }
+    private func object(_ text: String) -> [String: Any] { try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any] }
+    private func names(_ report: Report?) -> [String] { report?.meters.map { "\($0.name)=\(Int($0.usedPercent))" } ?? [] }
+
+    @Test func secretsNeverPrint() throws {
+        let login = Login(provider: .codex, token: try #require(Secret("fake-token-value")), origin: "x")
+        var dumped = ""
+        dump(login, to: &dumped)
+        for text in ["\(login)", String(reflecting: login), dumped, "\(login.token)"] { #expect(!text.contains("fake-token")) }
+        #expect(Secret("") == nil && Secret(nil) == nil)
+    }
+    @Test func tokensOnlyGoToTheirIssuer() throws {
+        let hosts: [Provider: String] = [.claude: "api.anthropic.com", .codex: "chatgpt.com", .copilot: "api.github.com", .cursor: "cursor.com",
+                                         .ollama: "ollama.com", .opencodeGo: "opencode.ai", .kilo: "app.kilo.ai"]
+        for provider in Provider.allCases {
+            let request = QuotaAPI.request(Login(provider: provider, token: try #require(Secret("t")), accountID: "u", origin: ""))
+            #expect(request?.url?.host() == hosts[provider])
+            #expect(request.map { $0.httpMethod == "GET" && $0.url?.scheme == "https" && !$0.url!.absoluteString.contains("Bearer") } ?? true)
         }
-        #expect(orca.merging(codex: own(998_000)) == orca)
-        #expect(orca.merging(codex: own(999_500))[0].windows[0].usedPercent == 1)
-        #expect(orca.merging(codex: []) == orca)
+    }
+    @Test func codexLoginPicksNewestPerAccount() throws {
+        func file(_ exp: Int, _ id: String) -> [String: Any] {
+            object("{\"tokens\":{\"access_token\":\"\(jwt("{\"exp\":\(exp),\"https://api.openai.com/profile\":{\"email\":\"a@example.com\"}}"))\",\"account_id\":\"\(id)\"}}")
+        }
+        let logins = LoginFiles.newestPerAccount([file(100, "A"), file(900, "A"), file(50, "B")].compactMap { LoginFiles.codex($0, origin: "f") })
+        #expect(logins.count == 2 && logins[0].expires == Date(timeIntervalSince1970: 900) && logins[0].identity == "a@example.com")
+        #expect(logins[1].isExpired(at: Date(timeIntervalSince1970: 60)))
+        #expect(LoginFiles.codex([:], origin: "") == nil)
+    }
+    @Test func sharedAuthFileIgnoresUnknownGateways() {
+        let logins = LoginFiles.openCode(object(#"{"my-gateway":{"type":"api","key":"k"},"ollama-cloud":{"key":"k"},"github-copilot":{"access":"","refresh":"r","expires":0},"kilo":{"access":"a","expires":5000}}"#), origin: "")
+        #expect(logins.map(\.provider) == [.copilot, .kilo, .ollama])
+        #expect(logins[0].expires == nil && logins[1].expires == Date(timeIntervalSince1970: 5))
+    }
+    @Test func keychainItems() throws {
+        let items = KeychainLogin.pick([("Claude Code-credentials", "me"), ("Claude Code-credentials-abcd1234", "me"), ("gh:github.com", ""),
+                                        ("gh:github.com", "octo"), ("Other", "x")], profiles: ["abcd1234": "工作"])
+        #expect(items.map(\.origin) == ["Claude Code", "工作", "GitHub CLI"] && items.map(\.isPrimary) == [true, false, false])
+        let login = items[0].parse(Data(#"{"claudeAiOauth":{"accessToken":"t","expiresAt":2000,"subscriptionType":"max"}}"#.utf8))
+        #expect(login?.plan == "Max" && login?.expires == Date(timeIntervalSince1970: 2))
+        #expect(items[0].parse(Data(#"{"mcpOAuth":{}}"#.utf8)) == nil)
+        #expect(items[2].parse(Data("go-keyring-base64:dA==".utf8))?.token.reveal() == "t")
+    }
+    @Test func providerResponses() {
+        func parse(_ provider: Provider, _ json: String) -> Report? { QuotaAPI.parse(provider, Data(json.utf8)) }
+        let codex = parse(.codex, #"{"email":"a@example.com","plan_type":"plus","rate_limit":{"primary_window":{"used_percent":3,"limit_window_seconds":18000,"reset_at":100},"secondary_window":{"used_percent":14,"limit_window_seconds":604800,"reset_at":200}},"credits":{"has_credits":true,"balance":"5"}}"#)
+        #expect(names(codex) == ["5h=3", "每週=14"] && codex?.plan == "Plus" && codex?.credits == "點數 5")
+        let copilot = parse(.copilot, #"{"login":"octo","access_type_sku":"free_limited_copilot","quota_reset_date":"2027-01-01","quota_snapshots":{"chat":{"percent_remaining":75.0,"has_quota":true},"completions":{"percent_remaining":0,"unlimited":true},"premium_interactions":{"percent_remaining":0,"has_quota":false}}}"#)
+        #expect(names(copilot) == ["Chat=25"] && copilot?.plan == "Free" && copilot?.meters[0].resetsAt == parseISO("2027-01-01T00:00:00Z"))
+        #expect(names(parse(.cursor, #"{"membershipType":"pro","billingCycleEnd":"2027-01-01T00:00:00.000Z","individualUsage":{"plan":{"used":500,"limit":2000},"onDemand":{"enabled":false}}}"#)) == ["每月=25"])
+        let ollama = parse(.ollama, #"{"included":{"balance_usd":75,"allowance_usd":100,"period":{"until":"2027-01-01T00:00:00Z"}},"purchased":{"balance_usd":2.5}}"#)
+        #expect(names(ollama) == ["每月=25"] && ollama?.credits == "點數 $2.50")
+        #expect(names(parse(.ollama, #"{"included":{"session":{"remaining_percent":75},"weekly":{"remaining_percent":40}}}"#)) == ["Session=25", "每週=60"])
+        #expect(parse(.ollama, #"{"included":{"balance_usd":0,"allowance_usd":0}}"#)?.meters.isEmpty == true)
+        #expect(names(parse(.opencodeGo, #"{"usage":{"rolling":{"usagePercent":10},"weekly":{"usagePercent":20}}}"#)) == ["5h=10", "每週=20"])
+        #expect(parse(.kilo, #"[{"result":{"data":{"json":{"totalBalance_mUsd":1500000}}}},{"result":{"data":{"json":{"subscription":null}}}}]"#)?.credits == "點數 $1.50")
+        #expect(names(parse(.antigravity, #"{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0.75},{"window":"5h","remaining_fraction":1}]}]}}}"#)) == ["Claude/GPT 每週=25", "Claude/GPT 5h=0"])
+        #expect(names(parse(.windsurf, #"{"planName":"Free","endTimestamp":5000,"usage":{"messages":100,"usedMessages":10,"flowActions":0,"usedFlowActions":0}}"#)) == ["Messages=10"])
+        for provider in Provider.allCases { #expect(parse(provider, "{}") == nil && parse(provider, "<html>") == nil && parse(provider, "[]") == nil) }
+    }
+    @Test func backoffGrowsAndHonoursRetryAfter() {
+        let now = Date(timeIntervalSince1970: 0)
+        var backoff = Backoff()
+        let waits = (0..<6).map { _ in backoff.fail(at: now, retryAfter: nil); return backoff.until.timeIntervalSince1970 }
+        #expect(waits == [300, 600, 1200, 2400, 3600, 3600])
+        backoff.fail(at: now, retryAfter: 7200)
+        #expect(backoff.until.timeIntervalSince1970 == 7200)
+    }
+    @Test func duplicatesAndExpiredMeters() {
+        let now = Date(timeIntervalSince1970: 1000)
+        let ready = Account(id: "1", provider: .copilot, identity: "Octo", meters: [Meter("Chat", used: 1, resetsAt: now - 1)!], origin: "b", state: .ready)
+        let locked = Account(id: "2", provider: .copilot, identity: "octo", origin: "a", state: .needsAuthorization)
+        #expect(AccountStore.visible([locked, ready], at: now - 10).map(\.id) == ["1"])
+        #expect(AccountStore.visible([ready], at: now)[0].state == .outdated)
+        var claude = Account(id: "3", provider: .claude, origin: "c", state: .needsAuthorization, isPrimary: true)
+        let backup = ToolQuota(tool: "claude", source: .snapshot("Claude Code"), updatedAt: now, windows: [Meter("5h", used: 9, resetsAt: nil)!])
+        #expect([claude].filling(from: [backup])[0].source == .snapshot("Claude Code") && [claude].liveQuotas.isEmpty)
+        claude.isPrimary = false
+        #expect([claude].filling(from: [backup])[0].meters.isEmpty)
+    }
+    @Test func claudeDesktopSessions() {
+        let line = #"{"type":"assistant","_audit_timestamp":"2026-01-02T00:00:00Z","message":{"id":"m","model":"x","usage":{"input_tokens":1,"output_tokens":OUT,"cache_read_input_tokens":3}}}"#
+        let rows = ClaudeDesktop.parse(Data((line.replacing("OUT", with: "1") + "\n" + line.replacing("OUT", with: "5") + "\n{}\n").utf8), session: "s")
+        #expect(rows.count == 1 && rows[0].tokens == Tokens(input: 1, output: 5, cacheRead: 3) && rows[0].cost == nil)
     }
 }

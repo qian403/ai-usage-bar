@@ -21,7 +21,8 @@ struct MenuPanel: View {
             }
             .padding(16)
         }
-        .frame(width: 320)
+        .frame(width: 340)
+        .task { await model.refreshAccounts(.panel) }
     }
 
     private var footer: some View {
@@ -131,16 +132,16 @@ private struct QuotaSection: View {
             HStack {
                 Text("\(toolName(quota.tool)) 額度")
                 Spacer()
-                Text("\(shortDuration(now.timeIntervalSince(quota.updatedAt))) 前更新")
+                Text("\(quota.source.label) · \(shortDuration(now.timeIntervalSince(quota.updatedAt))) 前")
             }
             .font(.caption).foregroundStyle(.secondary)
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
                 ForEach(quota.windows) { window in
                     GridRow {
-                        Text(window.name).frame(width: 82, alignment: .leading)
-                        ProgressView(value: window.usedPercent, total: 100).tint(Palette.tool(quota.tool))
+                        Text(window.name).frame(width: 104, alignment: .leading)
+                        ProgressView(value: min(100, window.usedPercent), total: 100).tint(Palette.tool(quota.tool))
                         Text("\(Int(window.usedPercent.rounded()))%").frame(width: 40, alignment: .trailing)
-                        Label(shortDuration(window.resetsAt.timeIntervalSince(now)), systemImage: "arrow.counterclockwise")
+                        Label(window.resetsAt.map { shortDuration($0.timeIntervalSince(now)) } ?? "—", systemImage: "arrow.counterclockwise")
                             .labelStyle(.titleAndIcon).font(.caption).foregroundStyle(.secondary)
                             .frame(width: 66, alignment: .trailing).help("重置")
                     }

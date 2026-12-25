@@ -6,42 +6,13 @@ struct CCUsage: Sendable {
     let config: URL
     let claudeRoot: URL
 
-    struct Failure: LocalizedError {
-        let message: String
-        var errorDescription: String? { "ccusage：\(message)" }
-    }
-
     func run(_ arguments: [String], background: Bool = true) async throws -> Data {
-        let process = Process()
-        process.executableURL = binary
-        process.arguments = arguments + ["--json", "--offline", "--timezone", TimeZone.current.identifier,
-                                         "--config", config.path]
-        // 不繼承 shell 變數，從終端機或 Finder 啟動的結果才會一致。
-        process.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
-                               "CLAUDE_CONFIG_DIR": claudeRoot.path,
-                               "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"]
-        process.qualityOfService = background ? .utility : .userInitiated
         // LOG_LEVEL=0 時 stderr 只有一行錯誤，不會塞滿 pipe。
-        let errors = Pipe()
-        process.standardError = errors
-        process.standardInput = FileHandle.nullDevice
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        // waitUntilExit 在 GCD 執行緒上並行使用會漏掉結束通知而卡死。
-        let exited = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in exited.signal() }
-        try process.run()
-        return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                exited.wait()
-                if process.terminationStatus == 0 { continuation.resume(returning: data) }
-                else {
-                    let message = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                    continuation.resume(throwing: Failure(message: message.trimmingCharacters(in: .whitespacesAndNewlines)))
-                }
-            }
-        }
+        try await runTool(binary, arguments + ["--json", "--offline", "--timezone", TimeZone.current.identifier, "--config", config.path],
+                          environment: ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
+                                        "CLAUDE_CONFIG_DIR": claudeRoot.path,
+                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"],
+                          background: background)
     }
 
     func days() async throws -> [String] {

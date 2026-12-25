@@ -47,7 +47,7 @@ public let adapters: [any ToolAdapter] = [
             database: "~/Library/Application Support/Ollama/db.sqlite", sql: "select count(*) from chats"),
     Windsurf(),
     Simple(id: "continue", name: "Continue", homes: ["~/.continue"]),
-    Simple(id: "claude-app", name: "Claude 桌面版", homes: ["/Applications/Claude.app"]),
+    ClaudeDesktop(),
     Simple(id: "chatgpt", name: "ChatGPT", homes: ["/Applications/ChatGPT.app"]),
 ]
 
@@ -83,6 +83,41 @@ struct ClaudeCode: ToolAdapter {
             }
         }
         return result
+    }
+}
+
+/// Claude 桌面版的本機工作階段紀錄（`audit.jsonl`）。一般聊天的用量只在伺服器上。
+struct ClaudeDesktop: ToolAdapter {
+    let id = "claude-app", name = "Claude 桌面版", homes = ["/Applications/Claude.app"]
+    let watched = ["~/Library/Application Support/Claude/local-agent-mode-sessions",
+                   "~/Library/Application Support/Claude-3p/local-agent-mode-sessions"]
+    func records(modifiedSince: Date) -> [UsageRow] {
+        watched.flatMap { files(in: $0, extension: "jsonl") }
+            .filter { $0.lastPathComponent == "audit.jsonl" && modified($0) > modifiedSince }
+            .flatMap { url in (try? Data(contentsOf: url)).map { Self.parse($0, session: url.deletingLastPathComponent().lastPathComponent) } ?? [] }
+    }
+
+    static func parse(_ data: Data, session: String) -> [UsageRow] {
+        // 同一則回應會寫好幾行，只算最後一行。
+        var responses: [String: (Date, String, Tokens)] = [:]
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any], json["type"] as? String == "assistant",
+                  let message = json["message"] as? [String: Any], let id = message["id"] as? String, let usage = message["usage"] as? [String: Any],
+                  let time = ((json["timestamp"] ?? json["_audit_timestamp"]) as? String).flatMap(parseISO) else { continue }
+            func count(_ key: String) -> Int { usage[key] as? Int ?? 0 }
+            responses[id] = (time, message["model"] as? String ?? "未標示",
+                             Tokens(input: count("input_tokens"), output: count("output_tokens"),
+                                    cacheWrite: count("cache_creation_input_tokens"), cacheRead: count("cache_read_input_tokens")))
+        }
+        var rows: [String: UsageRow] = [:]
+        for (time, model, tokens) in responses.values {
+            let day = Day.key(time)
+            var row = rows["\(day)|\(model)"] ?? UsageRow(day: day, tool: "claude-app", session: session, model: model, tokens: Tokens(), cost: nil)
+            row.tokens = row.tokens + tokens
+            row.lastActivity = max(row.lastActivity ?? time, time)
+            rows["\(day)|\(model)"] = row
+        }
+        return Array(rows.values)
     }
 }
 

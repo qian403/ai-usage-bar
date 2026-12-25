@@ -1,25 +1,43 @@
 import Foundation
 
-/// 一個工具的官方額度，來自本機檔案裡最近一次的讀數。
-public struct ToolQuota: Hashable, Sendable, Identifiable {
-    public struct Window: Hashable, Sendable, Identifiable {
-        public var name: String
-        public var minutes: Int
-        public var usedPercent: Double
-        public var resetsAt: Date
-        public var id: String { name }
+/// 額度數字的來源，依優先順序排列。
+public enum QuotaSource: Hashable, Sendable {
+    /// 用工具自己的登入向它的供應商查詢。
+    case live
+    /// 工具自己留在本機的快照。
+    case snapshot(String)
+    /// 其他 app 的快取，只當備援。
+    case cache(String)
+
+    public var label: String {
+        switch self { case .live: "即時"; case .snapshot(let name): "\(name) 快照"; case .cache(let name): "\(name) 快取" }
     }
+    /// 超過這個時間就改用下一層。
+    var freshFor: TimeInterval { self == .live ? 3600 : 86_400 }
+}
+
+/// 一個工具的官方額度。
+public struct ToolQuota: Hashable, Sendable, Identifiable {
     public var tool: String
+    public var source: QuotaSource
     public var updatedAt: Date
-    public var windows: [Window]
+    public var windows: [Meter]
     public var id: String { tool }
 
     /// 已過重置時間的讀數不再成立，不能顯示。
     public func current(at now: Date) -> ToolQuota? {
-        let live = windows.filter { $0.resetsAt > now }
-        return live.isEmpty ? nil : ToolQuota(tool: tool, updatedAt: updatedAt, windows: live)
+        let live = windows.filter { $0.resetsAt.map { $0 > now } ?? true }
+        return live.isEmpty ? nil : ToolQuota(tool: tool, source: source, updatedAt: updatedAt, windows: live)
     }
     public func isStale(at now: Date) -> Bool { now.timeIntervalSince(updatedAt) > 86_400 }
+
+    /// 依序選第一個還新鮮的來源；都不新鮮就用最新的一筆，由畫面標成舊資料。
+    public static func resolve(_ candidates: [ToolQuota], at now: Date) -> [ToolQuota] {
+        ["claude", "codex", "antigravity"].compactMap { tool in
+            let usable = candidates.filter { $0.tool == tool }.compactMap { $0.current(at: now) }
+            return usable.first { now.timeIntervalSince($0.updatedAt) <= $0.source.freshFor } ?? usable.max { $0.updatedAt < $1.updatedAt }
+        }
+    }
 }
 
 public extension [ToolQuota] {
@@ -27,36 +45,62 @@ public extension [ToolQuota] {
     func claudeFiveHour(at now: Date) -> Double? {
         first { $0.tool == "claude" && !$0.isStale(at: now) }?.current(at: now)?.windows.first { $0.name == "5h" }?.usedPercent
     }
-    /// 同一個工具有兩個來源時，整組採用較新的。
-    func merging(codex limits: [RateLimit]) -> [ToolQuota] {
-        guard let updated = limits.map(\.observedAt).max(), updated > first(where: { $0.tool == "codex" })?.updatedAt ?? .distantPast else { return self }
-        let codex = ToolQuota(tool: "codex", updatedAt: updated, windows: limits.map {
-            .init(name: $0.windowMinutes == 10080 ? "每週" : "\($0.windowMinutes / 60)h", minutes: $0.windowMinutes,
-                  usedPercent: $0.usedPercent, resetsAt: $0.resetsAt)
+}
+
+/// 不需要憑證的來源。每個都可有可無，檔案不存在就略過。
+public struct LocalQuotas: Sendable {
+    private static let claudeFile = URL(filePath: expand("~/.claude.json"))
+    private static let orcaFile = URL.applicationSupportDirectory.appending(path: "orca/orca-usage-readings.json")
+    private var claude: (date: Date, quota: ToolQuota?)?
+    private var orca: (date: Date, quotas: [ToolQuota])?
+
+    public init() {}
+
+    /// 依優先順序：工具自己的快照在前，其他 app 的快取在後。檔案沒變就不重讀。
+    public mutating func read(codex: [RateLimit]) -> [ToolQuota] {
+        let claudeDate = modified(URL(filePath: Self.claudeFile.path)), orcaDate = modified(URL(filePath: Self.orcaFile.path))
+        if claude?.date != claudeDate { claude = (claudeDate, (try? Data(contentsOf: Self.claudeFile)).flatMap(ClaudeSnapshot.parse)) }
+        if orca?.date != orcaDate { orca = (orcaDate, (try? Data(contentsOf: Self.orcaFile)).map { OrcaQuota.parse($0) } ?? []) }
+        return [claude?.quota, CodexLimits.quota(codex)].compactMap(\.self) + (orca?.quotas ?? [])
+    }
+}
+
+/// Claude Code 自己存在 `~/.claude.json` 的最近一次額度回應，格式和 API 相同。
+enum ClaudeSnapshot {
+    static func parse(_ data: Data) -> ToolQuota? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cached = json["cachedUsageUtilization"] as? [String: Any], let fetched = cached["fetchedAtMs"] as? Double,
+              let usage = cached["utilization"] as? [String: Any], let report = QuotaAPI.claude(usage), !report.meters.isEmpty else { return nil }
+        return ToolQuota(tool: "claude", source: .snapshot("Claude Code"), updatedAt: Date(timeIntervalSince1970: fetched / 1000), windows: report.meters)
+    }
+}
+
+extension CodexLimits {
+    static func quota(_ limits: [RateLimit]) -> ToolQuota? {
+        guard let updated = limits.map(\.observedAt).max() else { return nil }
+        return ToolQuota(tool: "codex", source: .snapshot("Codex"), updatedAt: updated, windows: limits.compactMap {
+            Meter($0.windowMinutes == 10080 ? "每週" : "\($0.windowMinutes / 60)h", used: $0.usedPercent, resetsAt: $0.resetsAt)
         })
-        return filter { $0.tool != "codex" } + [codex]
     }
 }
 
 /// Orca 存在本機的額度讀數。這是 Orca 的內部檔案，格式可能改變，所以不符預期的一律略過。
-public enum OrcaQuota {
-    public static let file = URL.applicationSupportDirectory.appending(path: "orca/orca-usage-readings.json")
-
+enum OrcaQuota {
     private static let names: [String: [(key: String, name: String, minutes: Int)]] = [
         "claude": [("session", "5h", 300), ("weekly", "每週", 10080), ("fableWeekly", "Fable 每週", 10080)],
         "codex": [("session", "5h", 300), ("weekly", "每週", 10080)],
-        "antigravity": [("gemini-5h", "Gemini 5h", 300), ("gemini-weekly", "Gemini 每週", 10080),
-                        ("3p-5h", "其他 5h", 300), ("3p-weekly", "其他每週", 10080)],
+        "antigravity": [("gemini-weekly", "Gemini 每週", 10080), ("gemini-5h", "Gemini 5h", 300),
+                        ("3p-weekly", "Claude/GPT 每週", 10080), ("3p-5h", "Claude/GPT 5h", 300)],
     ]
 
     /// `series` 的每一點是 `[讀取時間, 已用百分比, 重置時間]`。只有數值改變才會多一點，
     /// 所以更新時間取同一工具所有序列裡最新的一點。
-    public static func parse(_ data: Data, now: Date = Date()) -> [ToolQuota] {
+    static func parse(_ data: Data, now: Date = Date()) -> [ToolQuota] {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any], root["version"] as? Int == 1,
               let series = root["series"] as? [String: Any] else { return [] }
         return ["claude", "codex", "antigravity"].compactMap { tool in
             var updated = Date.distantPast
-            let windows = names[tool]!.compactMap { key, name, minutes -> ToolQuota.Window? in
+            let windows = names[tool]!.compactMap { key, name, minutes -> Meter? in
                 guard let entry = series["local|\(tool)|default|\(key)"] as? [String: Any], entry["windowMinutes"] as? Int == minutes,
                       let point = (entry["points"] as? [Any])?.last as? [Any], point.count >= 3,
                       let read = point[0] as? Double, let used = point[1] as? Double, (0...100).contains(used),
@@ -64,9 +108,9 @@ public enum OrcaQuota {
                 updated = max(updated, Date(timeIntervalSince1970: read))
                 // 重置時間不可能比讀取時間晚超過一個區間。
                 guard let reset = point[2] as? Double, reset > read, reset - read <= Double(minutes) * 60 + 3600 else { return nil }
-                return .init(name: name, minutes: minutes, usedPercent: used, resetsAt: Date(timeIntervalSince1970: reset))
+                return Meter(name, used: used, resetsAt: Date(timeIntervalSince1970: reset))
             }
-            return windows.isEmpty ? nil : ToolQuota(tool: tool, updatedAt: updated, windows: windows)
+            return windows.isEmpty ? nil : ToolQuota(tool: tool, source: .cache("Orca"), updatedAt: updated, windows: windows)
         }
     }
 }

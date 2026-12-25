@@ -28,6 +28,9 @@ struct AIUsageBarApp: App {
 final class UsageModel {
     private(set) var snapshot = Snapshot()
     private(set) var quotas: [ToolQuota] = []
+    private(set) var accounts: [Account] = []
+    private var loadingAccounts = 0
+    var isLoadingAccounts: Bool { loadingAccounts > 0 }
     private(set) var menuTitle = "—"
     private(set) var isLoading = false
     private(set) var progress: Double?
@@ -37,9 +40,10 @@ final class UsageModel {
     private(set) var revision = 0
 
     @ObservationIgnored private let store: UsageStore
+    @ObservationIgnored private let accountStore = AccountStore()
     @ObservationIgnored private var watcher: Watcher?
-    @ObservationIgnored private var orcaQuotas: [ToolQuota] = []
-    @ObservationIgnored private var quotaFileDate: Date?
+    @ObservationIgnored private var localQuotas = LocalQuotas()
+    @ObservationIgnored private var rawAccounts: [Account] = []
     @ObservationIgnored private var scheduled: Task<Void, Never>?
     private let interval: TimeInterval = 60
 
@@ -58,24 +62,23 @@ final class UsageModel {
             updateQuotas()
             await refresh()
         }
-        // 額度檔很小，而且標題會隨區間重置改變，所以每分鐘看一次；檔案沒變就不重讀。
+        // 標題會隨區間重置改變，所以每分鐘看一次；檔案沒變就不重讀，網路查詢另有 10 分鐘間隔。
         Task { [weak self] in
             while !Task.isCancelled {
+                await self?.refreshAccounts(.background)
                 try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
-                self?.updateQuotas()
             }
         }
     }
 
+    /// 即時查詢優先，其次是工具自己的快照，最後才是其他 app 的快取。
     private func updateQuotas() {
-        let modified = (try? FileManager.default.attributesOfItem(atPath: OrcaQuota.file.path))?[.modificationDate] as? Date
-        if modified != quotaFileDate {
-            quotaFileDate = modified
-            orcaQuotas = (try? Data(contentsOf: OrcaQuota.file)).map { OrcaQuota.parse($0) } ?? []
-        }
-        let merged = orcaQuotas.merging(codex: snapshot.codexLimits)
-        if merged != quotas { quotas = merged }
-        let title = title(at: Date())
+        let local = localQuotas.read(codex: snapshot.codexLimits), now = Date()
+        let resolved = ToolQuota.resolve(rawAccounts.liveQuotas + local, at: now)
+        if resolved != quotas { quotas = resolved }
+        let filled = rawAccounts.filling(from: ToolQuota.resolve(local, at: now))
+        if filled != accounts { accounts = filled }
+        let title = title(at: now)
         if title != menuTitle { menuTitle = title }
     }
 
@@ -88,6 +91,18 @@ final class UsageModel {
         if let used = quotas.claudeFiveHour(at: now) { return "5h \(Int(used.rounded()))%" }
         if let block = snapshot.currentBlock(at: now) { return block.costUSD.money }
         return today.total().cost.money
+    }
+
+    func refreshAccounts(_ scope: AccountStore.Scope, manual: Bool = false) async {
+        await updateAccounts { await $0.refresh(scope, manual: manual) }
+    }
+    func authorizeAccount(_ id: String) async { await updateAccounts { await $0.authorize(id) } }
+
+    private func updateAccounts(_ work: (AccountStore) async -> [Account]) async {
+        loadingAccounts += 1
+        rawAccounts = await work(accountStore)
+        loadingAccounts -= 1
+        updateQuotas()
     }
 
     /// 檔案變動後更新，最多每 60 秒一次。
