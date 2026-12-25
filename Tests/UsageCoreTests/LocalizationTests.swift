@@ -62,6 +62,27 @@ import Testing
         #expect(Localization.locale(for: "zh-Hant", current: taiwan).hourCycle == .zeroToTwentyThree)
         #expect(Localization.name(of: "ja") == "日本語")
     }
+    /// 系統設成 12 小時制時，下午的時間也不能寫成上午。
+    @Test(arguments: ["en", "zh-Hant", "zh-Hans", "ja", "ko"]) func timesUse24Hours(code: String) {
+        for system in ["en_US", "zh_TW", "ko_KR", "ja_JP"] {
+            var parts = Locale.Components(identifier: system)
+            parts.hourCycle = .oneToTwelve
+            let locale = Localization.locale(for: code, current: Locale(components: parts)), day = Day.date("2026-06-15")
+            for (hour, text) in [(0.0, "00:05"), (9, "09:05"), (12, "12:05"), (13, "13:05"), (23, "23:05")] {
+                let date = day + hour * 3600 + 300
+                #expect(date.formatted(.clock.locale(locale)) == text && date.formatted(.stamp.locale(locale)).hasSuffix(text), "\(system) \(text)")
+            }
+        }
+    }
+    /// 座標軸用系統的時制，不理會畫面的 locale；其他地方的時間都用共用的格式。
+    @Test func timesUseTheSharedFormats() {
+        for (name, text) in sources {
+            for line in text.split(separator: "\n") where !line.contains("static var ") {
+                #expect(!line.contains(".hour(.") && !line.contains("timeStyle") && !line.contains("time: ."), "\(name)：\(line)")
+                #expect(!(line.contains("AxisValueLabel(format:") && (line.contains(".stamp") || line.contains(".clock"))), "\(name)：\(line)")
+            }
+        }
+    }
     @Test func metersKeepTheirCodeAndShowALabel() {
         #expect(["5h", "Fable 每週", "每月", "額外用量", "API"].map(Meter.label) == ["5h", "Fable Weekly", "Monthly", "Extra usage", "API"])
     }

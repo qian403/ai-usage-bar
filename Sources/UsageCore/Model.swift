@@ -71,7 +71,7 @@ public enum Day {
         let c = calendar(timeZone).dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
     }
-    /// 一律 24 小時制的「13:00」。系統格式拿掉上下午後，中文、韓文和英文會寫成「01:00」。
+    /// 一律 24 小時制的「13:00」，不受系統設定影響。
     public static func time(_ date: Date, _ timeZone: TimeZone = .current) -> String {
         let c = calendar(timeZone).dateComponents([.hour, .minute], from: date)
         return String(format: "%02d:%02d", c.hour!, c.minute!)

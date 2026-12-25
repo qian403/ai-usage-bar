@@ -43,10 +43,6 @@ extension Summary {
 extension Date {
     var countdown: String { shortDuration(timeIntervalSinceNow) }
 }
-extension FormatStyle where Self == Date.FormatStyle {
-    /// 12/25 06:21
-    static var stamp: Date.FormatStyle { .dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) }
-}
 
 /// 固定順序的分類色，淺色與深色各選一階。顏色跟著工具走，不隨排名改變。
 enum Palette {

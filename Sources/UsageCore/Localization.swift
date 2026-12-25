@@ -41,6 +41,15 @@ public enum Localization {
     }
 }
 
+/// 要配合 `Localization.locale` 才是 24 小時制，否則系統設成 12 小時制時，13:05 會寫成 01:05。
+/// 圖表的座標軸不理會畫面的 locale，要改用 `Day.time`。
+public extension FormatStyle where Self == Date.FormatStyle {
+    /// 12/25 06:21
+    static var stamp: Date.FormatStyle { .dateTime.month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) }
+    /// 06:21
+    static var clock: Date.FormatStyle { .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) }
+}
+
 /// 翻譯一段文字，參數依序填入 `%@`（或 `%1$@`、`%2$@`）。`key` 要直接寫字串，測試才找得到。
 public func loc(_ key: String, _ arguments: String...) -> String {
     let text = Localization.text(key)

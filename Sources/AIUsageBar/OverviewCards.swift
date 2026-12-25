@@ -177,7 +177,7 @@ private struct SessionsCard: View {
                             Text(model.isPrivate ? toolName(item.tool ?? "") : item.project ?? loc("Unknown")).lineLimit(1).truncationMode(.middle)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        if let date = item.lastActivity { Text(date, format: Calendar.current.isDateInToday(date) ? .dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits) : .dateTime.month(.twoDigits).day(.twoDigits)).foregroundStyle(.secondary).fixedSize() } else { Text("—") }
+                        if let date = item.lastActivity { Text(date, format: Calendar.current.isDateInToday(date) ? .clock : .dateTime.month(.twoDigits).day(.twoDigits)).foregroundStyle(.secondary).fixedSize() } else { Text("—") }
                         Text(item.costText).fixedSize()
                     }
                 }
