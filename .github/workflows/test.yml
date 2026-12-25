@@ -23,5 +23,6 @@ jobs:
       # 會一起編譯與連結小工具。
       - run: swift test
       - run: |
-          plutil -lint Resources/*
+          plutil -lint Resources/*.plist Resources/*.entitlements
+          xcrun xcstringstool compile Resources/Localizable.xcstrings --output-directory "$(mktemp -d)"
           nm -u .build/debug/AIUsageWidget | grep -x '.*_NSExtensionMain'
