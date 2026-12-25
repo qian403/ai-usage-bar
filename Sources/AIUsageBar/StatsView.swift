@@ -3,11 +3,11 @@ import SwiftUI
 import UsageCore
 
 enum Page: String, CaseIterable, Identifiable {
-    case usage = "用量", models = "模型", projects = "專案", sessions = "工作階段", blocks = "5h 區間", accounts = "帳號額度", sources = "資料來源"
+    case usage = "用量", models = "模型", projects = "專案", efficiency = "效率", sessions = "工作階段", blocks = "5h 區間", accounts = "帳號額度", sources = "資料來源"
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .usage: "chart.bar"; case .models: "cpu"; case .projects: "folder"
+        case .usage: "chart.bar"; case .models: "cpu"; case .projects: "folder"; case .efficiency: "speedometer"
         case .sessions: "bubble.left.and.bubble.right"; case .blocks: "clock"; case .accounts: "person.crop.circle"; case .sources: "externaldrive"
         }
     }
@@ -70,6 +70,7 @@ struct StatsView: View {
         case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope, tool: tool, bounds: bounds)
         case .models: BreakdownPage(items: rows.byModel(), title: "模型")
         case .projects: BreakdownPage(items: hidingNames(rows.byProject()), title: "專案")
+        case .efficiency: EfficiencyPage(from: bounds.0, through: bounds.1, tool: tool)
         case .sessions: SummaryTable(items: rows.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: "工作階段", isSession: true)
         case .blocks: BlocksPage(blocks: model.snapshot.blocks.filter {
             let day = Day.key($0.startTime); return day >= bounds.0 && day <= bounds.1
