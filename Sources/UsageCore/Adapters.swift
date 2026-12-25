@@ -151,23 +151,37 @@ struct Codex: ToolAdapter {
 }
 
 extension OpenCode {
-    /// 每小時的 token 數，直接問資料庫。
-    static func hourly(since hour: Int) -> [Int: Int] {
+    static let database = expand("~/.local/share/opencode/opencode.db")
+    /// 新表在前。升級時舊紀錄不一定全部搬過去，所以兩個表都要看。
+    private static let tables = [(name: "session_message", replies: "type in ('assistant','compaction')"), (name: "message", replies: "json_extract(data,'$.role')='assistant'")]
+
+    private static func day(_ hour: Int) -> String { Day.key(Date(timeIntervalSince1970: Double(hour) * 3600)) }
+    /// 有訊息的小時，只用得到索引，很快。
+    private static func activeHours(_ table: String, since hour: Int, in path: String) -> [Int] {
+        sqliteRows(path, "select distinct time_created/3600000 from \(table) where time_created >= \(hour * 3_600_000)").compactMap { Int($0[0]) }
+    }
+    static func days(in path: String = database) -> Set<String> {
+        Set(tables.flatMap { activeHours($0.name, since: 0, in: path) }.map(day))
+    }
+    /// 每小時的 token 數，直接問資料庫。舊表只補新表沒有的日子。
+    static func hourly(since hour: Int, in path: String = database) -> [Int: Int] {
         let sum = ["input", "output", "reasoning", "cache.read", "cache.write"].map { "coalesce(json_extract(data,'$.tokens.\($0)'),0)" }.joined(separator: "+")
-        let path = expand("~/.local/share/opencode/opencode.db")
-        for (table, filter) in [("session_message", "type in ('assistant','compaction')"), ("message", "json_extract(data,'$.role')='assistant'")] {
-            let rows = sqliteRows(path, "select time_created/3600000, sum(\(sum)) from \(table) where time_created >= \(hour * 3_600_000) and \(filter) group by 1")
-            if !rows.isEmpty { return rows.reduce(into: [:]) { if let hour = Int($1[0]), let tokens = Int($1[1]), tokens > 0 { $0[hour] = tokens } } }
+        var result: [Int: Int] = [:]
+        for table in tables {
+            let covered = Set(result.keys.map(day)), missing = activeHours(table.name, since: hour, in: path).filter { !covered.contains(day($0)) }
+            guard let first = missing.min(), let last = missing.max() else { continue }
+            for row in sqliteRows(path, "select time_created/3600000, sum(\(sum)) from \(table.name) where time_created >= \(first * 3_600_000) and time_created < \((last + 1) * 3_600_000) and \(table.replies) group by 1") {
+                if let hour = Int(row[0]), let tokens = Int(row[1]), tokens > 0, !covered.contains(day(hour)) { result[hour] = tokens }
+            }
         }
-        return [:]
+        return result
     }
 }
 
 struct OpenCode: ToolAdapter {
     let id = "opencode", name = "OpenCode", homes = ["~/.local/share/opencode"], watched = ["~/.local/share/opencode"]
     func projects(for sessions: Set<String>) -> [String: String] {
-        let path = expand("~/.local/share/opencode/opencode.db")
-        return directories(path, "session").merging(directories(path, "session_v2")) { $1 }
+        directories(Self.database, "session").merging(directories(Self.database, "session_v2")) { $1 }
     }
 }
 struct Kilo: ToolAdapter {

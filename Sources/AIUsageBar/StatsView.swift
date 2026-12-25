@@ -117,8 +117,12 @@ struct StatsView: View {
             }
         }
         if page != .accounts { ToolbarItem {
-            Button("重新掃描", systemImage: "arrow.clockwise") { Task { await model.refresh(full: true) } }
-                .disabled(model.isLoading).help("重新掃描")
+            if let progress = model.progress {
+                ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small).padding(.horizontal, 8).help("\(Int(progress * 100))%")
+            } else {
+                Button("重新掃描", systemImage: "arrow.clockwise") { Task { await model.refresh(full: true) } }
+                    .disabled(model.isLoading).help("重新掃描")
+            }
         } }
     }
 }

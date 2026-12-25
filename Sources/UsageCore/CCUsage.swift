@@ -6,20 +6,39 @@ struct CCUsage: Sendable {
     let config: URL
     let claudeRoot: URL
 
-    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil, zone: String? = nil, openCode: Bool = true) async throws -> Data {
+    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil, zone: String? = nil, only: Set<String>? = nil) async throws -> Data {
         // LOG_LEVEL=0 時 stderr 只有一行錯誤，不會塞滿 pipe。
         try await runTool(binary, arguments + ["--json", "--offline", "--timezone", zone ?? TimeZone.current.identifier, "--config", config.path],
                           environment: ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
                                         "CLAUDE_CONFIG_DIR": (claudeRoot ?? self.claudeRoot).path,
-                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"].merging(openCode ? [:] : ["OPENCODE_DATA_DIR": "/var/empty"]) { $1 },
+                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"].merging(Self.disabling(only)) { $1 },
                           background: background)
     }
 
-    func days() async throws -> [String] {
-        try Self.decodeDays(await run(["daily"], background: false))
+    /// 用環境變數指定資料位置的工具。把沒用到的指到空資料夾，ccusage 就不必讀它們。
+    private static let locations = ["codex": "CODEX_HOME", "opencode": "OPENCODE_DATA_DIR", "kilo": "KILO_DATA_DIR",
+                                    "pi": "PI_AGENT_DIR", "antigravity": "ANTIGRAVITY_DATA_DIR"]
+    static let allButOpenCode = Set(locations.keys).subtracting(["opencode"])
+
+    static func disabling(_ only: Set<String>?) -> [String: String] {
+        guard let only else { return [:] }
+        return locations.filter { !only.contains($0.key) }.reduce(into: [:]) { $0[$1.value] = "/var/empty" }
     }
-    func rows(day: String, background: Bool) async throws -> [UsageRow] {
-        try Self.decodeSessions(await run(["session", "--since", day, "--until", day], background: background), day: day)
+
+    /// 每一天有哪些工具用過。OpenCode 的資料庫很大，日期另外直接問它的索引。
+    func activity() async throws -> [String: Set<String>] {
+        struct Report: Decodable {
+            struct Agent: Decodable { let agent: String }
+            struct Row: Decodable { let period: String; let agents: [Agent] }
+            let daily: [Row]
+        }
+        var days = try JSONDecoder().decode(Report.self, from: await run(["daily", "--by-agent"], background: false, only: Self.allButOpenCode))
+            .daily.reduce(into: [String: Set<String>]()) { $0[$1.period] = Set($1.agents.map(\.agent)) }
+        for day in OpenCode.days() { days[day, default: []].insert("opencode") }
+        return days
+    }
+    func rows(day: String, only: Set<String>? = nil, background: Bool) async throws -> [UsageRow] {
+        try Self.decodeSessions(await run(["session", "--since", day, "--until", day], background: background, only: only), day: day)
     }
     /// 每個帳號的紀錄各自計算。
     func blocks(_ part: ClaudeSplit.Part) async throws -> [Block] {
@@ -38,7 +57,7 @@ struct CCUsage: Sendable {
             struct Row: Decodable { let period: String; let agents: [Agent] }
             let daily: [Row]
         }
-        let data = try await run(["daily", "--by-agent"] + (since.map { ["--since", $0] } ?? []), zone: HourMath.zone(offset), openCode: false)
+        let data = try await run(["daily", "--by-agent"] + (since.map { ["--since", $0] } ?? []), zone: HourMath.zone(offset), only: Self.allButOpenCode)
         return try JSONDecoder().decode(Report.self, from: data).daily.flatMap { row in
             row.agents.map { ($0.agent, HourMath.hour(day: row.period, offset: offset), $0.totalTokens) }
         }
@@ -52,11 +71,6 @@ struct CCUsage: Sendable {
     struct SessionKey: Hashable { var tool, session: String }
 
     // MARK: 解碼
-
-    static func decodeDays(_ data: Data) throws -> [String] {
-        struct Report: Decodable { struct Row: Decodable { let period: String }; let daily: [Row] }
-        return try JSONDecoder().decode(Report.self, from: data).daily.map(\.period)
-    }
 
     private struct SessionReport: Decodable {
         struct Metadata: Decodable { let lastActivity: String? }

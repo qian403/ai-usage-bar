@@ -189,3 +189,31 @@ private func block(_ account: String?, _ start: String, cost: Double) -> Block {
         #expect(data.samples.count == 6)
     }
 }
+
+@Suite("OpenCode 資料庫") struct OpenCodeTests {
+    /// 有些日子只留在舊表，兩邊都有的日子不能重複算。
+    @Test func readsBothTables() throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).db").path
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        let start = 495_000, ms = { (hour: Int) in hour * 3_600_000 + 5 }
+        let sql = """
+        create table session_message(type text, time_created int, data text); create table message(time_created int, data text);
+        insert into session_message values('assistant',\(ms(start)),'{"tokens":{"input":10,"cache":{"read":5}}}'),('user',\(ms(start)),'{}');
+        insert into message values(\(ms(start)),'{"role":"assistant","tokens":{"input":15}}'),(\(ms(start + 72)),'{"role":"assistant","tokens":{"output":7}}');
+        """
+        let process = Process()
+        (process.executableURL, process.arguments) = (URL(filePath: "/usr/bin/sqlite3"), [file, sql])
+        try process.run(); process.waitUntilExit()
+        #expect(OpenCode.hourly(since: 0, in: file) == [start: 15, start + 72: 7])
+        #expect(OpenCode.days(in: file).count == 2)
+        #expect(OpenCode.hourly(since: start + 1, in: file) == [start + 72: 7])
+    }
+}
+
+@Suite("略過沒用到的工具") struct DisablingTests {
+    @Test func usesEnvironmentNames() {
+        #expect(CCUsage.disabling(nil).isEmpty)
+        #expect(CCUsage.disabling(CCUsage.allButOpenCode) == ["OPENCODE_DATA_DIR": "/var/empty"])
+        #expect(CCUsage.disabling(["codex", "claude"])["CODEX_HOME"] == nil)
+    }
+}

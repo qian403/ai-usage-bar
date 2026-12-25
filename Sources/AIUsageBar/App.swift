@@ -155,7 +155,8 @@ final class UsageModel {
     func loadHours() async {
         guard !isLoadingHours, Date().timeIntervalSince(hoursReadAt) > 3600 else { return }
         isLoadingHours = true
-        if let new = try? await store.hours() { (hours, hoursReadAt) = (new, Date()) }
+        let read = try? await store.hours { partial in Task { @MainActor in if self.isLoadingHours { self.hours = partial } } }
+        if let read { (hours, hoursReadAt) = (read, Date()) }
         isLoadingHours = false
     }
 
@@ -308,7 +309,11 @@ final class UsageModel {
             }
             revision += 1
             error = nil
-            Task { await checkSpikes() }
+            Task {
+                await checkSpikes()
+                // 先在背景備妥，打開熱力圖時就不必等。
+                if hours.isEmpty { await loadHours() }
+            }
         } catch {
             self.error = error.localizedDescription
         }

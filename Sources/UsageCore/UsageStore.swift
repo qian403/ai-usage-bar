@@ -79,10 +79,14 @@ public actor UsageStore {
             try await readBlocks(all: false)
             snapshot.timeZone = TimeZone.current.identifier
             progress(0, snapshot)
-            let days = try await engine.days().reversed()
-            for start in stride(from: 0, to: days.count, by: 16) {
-                try await read(Array(days.dropFirst(start).prefix(16)), background: false)
-                progress(Double(min(start + 16, days.count)) / Double(days.count), snapshot)
+            let activity = try await engine.activity(), days = activity.keys.sorted(by: >)
+            // 最近一週先出來，之後每批多一點。
+            var done = 0
+            while done < days.count {
+                let batch = Array(days[done..<min(done + (done == 0 ? 7 : 16), days.count)])
+                try await read(batch, only: activity, background: false)
+                done += batch.count
+                progress(Double(done) / Double(days.count), snapshot)
             }
         } else {
             try await read(Day.range(from: snapshot.lastDay!, through: today), background: true)
@@ -105,12 +109,13 @@ public actor UsageStore {
         return snapshot
     }
 
-    private func read(_ days: [String], background: Bool) async throws {
+    /// `only` 是每一天要讀哪些工具，沒列出的日子全部讀。
+    private func read(_ days: [String], only: [String: Set<String>] = [:], background: Bool) async throws {
         let engine = engine
         var results: [(String, [UsageRow])] = []
         try await withThrowingTaskGroup(of: (String, [UsageRow]).self) { group in
             var pending = days.makeIterator()
-            func next() { if let day = pending.next() { group.addTask { (day, try await engine.rows(day: day, background: background)) } } }
+            func next() { if let day = pending.next() { group.addTask { (day, try await engine.rows(day: day, only: only[day], background: background)) } } }
             for _ in 0..<4 { next() }
             while let result = try await group.next() {
                 results.append(result)
@@ -155,7 +160,7 @@ public actor UsageStore {
     private struct Hours: Codable { var through: Int; var buckets: [HourBucket] }
 
     /// 每小時的用量。第一次讀全部歷史，之後只補最近兩天。
-    public func hours() async throws -> [HourBucket] {
+    public func hours(partial: @Sendable ([HourBucket]) -> Void = { _ in }) async throws -> [HourBucket] {
         let file = directory.appending(path: "hours.json"), now = Int(Date().timeIntervalSince1970 / 3600)
         let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Hours.self, from: $0) }
         // 多往前讀一天，結果才不受各時區起點不同的影響。
@@ -176,6 +181,9 @@ public actor UsageStore {
             HourMath.hourly(starting, through: now).map { HourBucket(hour: $0.key, tool: tool, tokens: $0.value) }
         }
         fresh += ClaudeSplit.hours(from: archive.projects, since: start, attribution: try await attribution())
+        let kept = (saved?.buckets ?? []).filter { $0.hour < start }
+        // OpenCode 第一次要讀好幾 GB，先把其他工具的給畫面。
+        partial(kept + fresh.filter { $0.hour >= start })
         // 資料庫裡 fork 出來的工作階段含有複製的歷史，所以按當天的實際總量縮放。
         let byDay = Dictionary(snapshot.rows.filter { $0.tool == "opencode" }.map { ($0.day, $0.tokens.total) }) { $0 + $1 }
         for (day, hours) in Dictionary(grouping: OpenCode.hourly(since: start), by: { Day.key(Date(timeIntervalSince1970: Double($0.key) * 3600)) }) {
@@ -183,7 +191,7 @@ public actor UsageStore {
             guard let total = byDay[day], raw > 0 else { continue }
             fresh += hours.map { HourBucket(hour: $0.key, tool: "opencode", tokens: Int(Double($0.value) * Double(total) / Double(raw))) }
         }
-        let buckets = (saved?.buckets ?? []).filter { $0.hour < start } + fresh.filter { $0.hour >= start }
+        let buckets = kept + fresh.filter { $0.hour >= start }
         try JSONEncoder().encode(Hours(through: now, buckets: buckets)).write(to: file, options: .atomic)
         return buckets
     }
