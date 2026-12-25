@@ -190,7 +190,7 @@ struct KeychainLogin: Sendable, Hashable {
     /// 逐一讀取，因為「可否跳視窗」是整個程式共用的設定。
     private static let queue = DispatchQueue(label: "keychain", qos: .userInitiated)
 
-    enum Outcome: Sendable { case login(Login), denied, unusable }
+    enum Outcome: Sendable { case login(Login), denied(OSStatus), unusable }
 
     /// `interactive` 只在擁有者按下授權時為 true，這時 macOS 會跳視窗詢問；
     /// 其餘時候禁止互動，沒被永遠允許的項目會直接失敗，不會打擾人。
@@ -204,7 +204,7 @@ struct KeychainLogin: Sendable, Hashable {
                 var result: CFTypeRef?
                 let status = SecItemCopyMatching(query as CFDictionary, &result)
                 guard status == errSecSuccess, let data = result as? Data else {
-                    return continuation.resume(returning: status == errSecItemNotFound ? .unusable : .denied)
+                    return continuation.resume(returning: status == errSecItemNotFound ? .unusable : .denied(status))
                 }
                 continuation.resume(returning: parse(data).map(Outcome.login) ?? .unusable)
             }

@@ -64,6 +64,8 @@ final class UsageModel {
     private(set) var quotas: [ToolQuota] = []
     private(set) var accounts: [Account] = []
     private var loadingAccounts = 0
+    /// 正在等系統授權視窗的帳號。
+    private(set) var authorizing: Set<String> = []
     var isLoadingAccounts: Bool { loadingAccounts > 0 }
     private(set) var menuTitle = "—"
     /// 自訂的帳號名稱，以 `Account.id` 為鍵。
@@ -279,7 +281,11 @@ final class UsageModel {
     func refreshAccounts(_ scope: AccountStore.Scope, manual: Bool = false) async {
         await updateAccounts { await $0.refresh(scope, manual: manual) }
     }
-    func authorizeAccount(_ id: String) async { await updateAccounts { await $0.authorize(id) } }
+    func authorizeAccount(_ id: String) async {
+        guard authorizing.insert(id).inserted else { return }
+        await updateAccounts { await $0.authorize(id) }
+        authorizing.remove(id)
+    }
 
     private func updateAccounts(_ work: (AccountStore) async -> [Account]) async {
         loadingAccounts += 1

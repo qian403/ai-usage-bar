@@ -77,7 +77,7 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 
 - 憑證只讀不寫，不刷新 token。過期就顯示「需要重新登入」，請回原工具登入。
 - 憑證只存在記憶體，只送到發行它的供應商。網址寫死在程式裡，不跟隨重新導向。
-- Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；授權綁在簽章上，`scripts/build.sh` 會自動用鑰匙圈裡的 Apple Development 憑證，重新 build 後授權仍然有效。沒有憑證時改用 ad hoc 簽章，每次 build 都要再允許一次。用 `SIGN_IDENTITY` 可以指定別的憑證。
+- Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；其他工具建立的項目可能連續問兩次，每一次都要選「永遠允許」，沒有完全生效時會顯示「只允許了這一次」。授權綁在簽章上，`scripts/build.sh` 會自動用鑰匙圈裡的 Apple Development 憑證，重新 build 後授權仍然有效。沒有憑證時改用 ad hoc 簽章，每次 build 都要再允許一次。用 `SIGN_IDENTITY` 可以指定別的憑證。
 - 同一帳號最多每 10 分鐘查一次，用量正在上升時 5 分鐘，失敗會退避到最長 1 小時。
 - 其餘對外連線只有 [LiteLLM 公開價格表](https://github.com/BerriAI/litellm)，遇到沒有價格的模型才下載，每天最多一次。ccusage 一律以離線模式執行並關閉遙測。
 - 快取在 `~/Library/Application Support/AIUsageBar`，不含對話內容或憑證。刪除 `usage.json` 會重建；刪除 `claude` 會失去已被清除的 session 用量。

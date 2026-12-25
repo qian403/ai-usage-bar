@@ -79,6 +79,8 @@ public struct Account: Identifiable, Hashable, Sendable {
     public var updatedAt: Date?
     public var source = QuotaSource.live
     public var state: State
+    /// 按下授權後沒有完全成功的原因。
+    public var notice: String?
     /// 工具預設使用的那個帳號，本機快照指的就是它。
     var isPrimary = false
     /// Keychain 項目上次更新的時間。Claude Code 每次換 token 都會更新它。

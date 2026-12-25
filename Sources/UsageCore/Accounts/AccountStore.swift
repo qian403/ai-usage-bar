@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// 失敗後的等待時間：5、10、20、40、60 分鐘，或伺服器要求的更久。
 struct Backoff: Equatable {
@@ -23,7 +24,12 @@ public actor AccountStore {
     private var rising: Set<String> = []
     private let session = URLSession(configuration: .private, delegate: NoRedirects(), delegateQueue: nil)
 
-    public init() {}
+    /// 正在等擁有者回應系統視窗的帳號。
+    private var authorizing: Set<String> = []
+    private let read: @Sendable (KeychainLogin, Bool) async -> KeychainLogin.Outcome
+
+    public init() { self.init { await $0.read(interactive: $1) } }
+    init(read: @escaping @Sendable (KeychainLogin, Bool) async -> KeychainLogin.Outcome) { self.read = read }
 
     /// 背景只查選單列用到、而且便宜的兩家；打開面板多查 Antigravity；打開分頁查全部。
     public enum Scope: Sendable {
@@ -88,7 +94,7 @@ public actor AccountStore {
         }
         let groups = Self.groups(files: LoginFiles.all().filter { scope.includes($0.provider) },
                                  items: KeychainLogin.list().filter { scope.includes($0.provider) }, now: now)
-        let due = groups.filter { isDue($0.account.id) }
+        let due = groups.filter { !authorizing.contains($0.account.id) && isDue($0.account.id) }
         let runAgy = scope.includes(.antigravity) && isDue("antigravity")
         await withTaskGroup(of: Void.self) { tasks in
             for group in due { tasks.addTask { await self.update(group, interactive: false) } }
@@ -105,7 +111,9 @@ public actor AccountStore {
         let groups = Self.groups(files: LoginFiles.all(), items: KeychainLogin.list(), now: Date())
         if let group = groups.first(where: { $0.account.id == id }) {
             backoffs[id] = nil
+            authorizing.insert(id)
             await update(group, interactive: true)
+            authorizing.remove(id)
         }
         return visible(at: Date())
     }
@@ -117,12 +125,9 @@ public actor AccountStore {
         (account.origins, account.isPrimary, account.isUnused, account.loginUpdatedAt) =
             (group.account.origins, group.account.isPrimary, group.account.isUnused, group.account.loginUpdatedAt)
         var logins = group.files
-        for item in group.items {
-            if keychain[item.id]?.isExpired(at: now) ?? true { await load(item, interactive: interactive) }
-            if let login = keychain[item.id] { logins.append(login) }
-            // 已經拿到能用的就不必再為同一帳號多問一次。
-            if interactive, keychain[item.id]?.isExpired(at: now) == false { break }
-        }
+        if interactive { account.notice = await unlock(group.items, at: now) }
+        else { for item in group.items where keychain[item.id]?.isExpired(at: now) ?? true { await load(item, interactive: false) } }
+        logins += group.items.compactMap { keychain[$0.id] }
         account.plan = logins.lazy.compactMap(\.plan).first ?? account.plan
         let usable = logins.filter { !$0.isExpired(at: now) }.sorted { $0.expires ?? .distantFuture > $1.expires ?? .distantFuture }
         if usable.isEmpty {
@@ -139,14 +144,34 @@ public actor AccountStore {
         last[id] = account
     }
 
-    private func load(_ item: KeychainLogin, interactive: Bool) async {
-        keychain[item.id] = nil
-        unread[item.id] = nil
-        switch await item.read(interactive: interactive) {
+    /// 請擁有者授權，回傳沒有完全成功的原因。同一帳號的登入可能有好幾份，從最近更新的開始問，
+    /// 拿到能用的就停；其中一份讀不到就換下一份，擁有者按了拒絕則不再追問。
+    func unlock(_ items: [KeychainLogin], at now: Date) async -> String? {
+        var notice: String?
+        for item in items.sorted(by: { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }) {
+            switch await load(item, interactive: true) {
+            case .denied(errSecUserCanceled): return "已取消"
+            case .denied(let code): notice = "授權失敗（\(code)）"
+            case .unusable: continue
+            case .login(let login):
+                if login.isExpired(at: now) { continue }
+                // macOS 可能分兩個視窗詢問，少一個「永遠允許」，下次開啟就讀不到，所以當場確認。
+                if case .denied = await read(item, false) { return "只允許了這一次" }
+                return nil
+            }
+        }
+        return notice
+    }
+
+    @discardableResult private func load(_ item: KeychainLogin, interactive: Bool) async -> KeychainLogin.Outcome {
+        let outcome = await read(item, interactive)
+        (keychain[item.id], unread[item.id]) = (nil, nil)
+        switch outcome {
         case .login(let login): keychain[item.id] = login
         case .denied: unread[item.id] = .needsAuthorization
         case .unusable: unread[item.id] = .needsLogin
         }
+        return outcome
     }
 
     private func fetch(_ login: Login, into account: inout Account, at now: Date) async {

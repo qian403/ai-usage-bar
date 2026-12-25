@@ -143,12 +143,24 @@ private struct AccountCard: View {
 
     private func sourceText(_ date: Date) -> String { "\(account.source.label) · \(shortDuration(now.timeIntervalSince(date))) 前" }
 
+    /// 只看這個帳號自己的狀態；其他帳號查詢較慢時不能擋住這個按鈕。
+    @ViewBuilder private var authorization: some View {
+        if model.authorizing.contains(account.id) { ProgressView().controlSize(.small) }
+        else {
+            if let notice = account.notice { Label(notice, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            Button("授權讀取") { Task { await model.authorizeAccount(account.id) } }
+        }
+    }
+
     @ViewBuilder private var status: some View {
         switch account.state {
-        case .ready: if let date = account.updatedAt { Text(sourceText(date)) }
+        case .ready: HStack(spacing: 10) {
+            if let date = account.updatedAt { Text(sourceText(date)) }
+            if account.notice != nil { authorization }
+        }
         case .needsAuthorization: HStack(spacing: 10) {
             if let date = account.updatedAt { Text(sourceText(date)) }
-            Button("授權讀取") { Task { await model.authorizeAccount(account.id) } }.disabled(model.isLoadingAccounts)
+            authorization
         }
         case .needsLogin: HStack(spacing: 10) {
             if !account.meters.isEmpty, let date = account.updatedAt { Text(sourceText(date)) }
