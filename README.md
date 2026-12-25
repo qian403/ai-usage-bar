@@ -33,7 +33,7 @@ open "build/AI Usage Bar.app"
 
 1. 即時：用該工具自己在本機的登入，向它自己的供應商查詢。
 2. 工具自己的快照：Claude Code 的 `~/.claude.json`、Codex session 紀錄裡的 `rate_limits`、Windsurf 的方案快取。
-3. 其他 app 的快取：Orca 的 `orca-usage-readings.json`。只當備援。
+3. 其他 app 的快取：Orca 的 `orca-usage-readings.json`、Claude 桌面版的 `plan-usage-history.json`（只用在組織 ID 相同的帳號）。只當備援。
 
 | 帳號 | 憑證來源 | 端點 | 官方公開 |
 |---|---|---|---|
@@ -48,13 +48,15 @@ open "build/AI Usage Bar.app"
 
 未公開的端點隨時可能失效，失效時該帳號會顯示原因，其他部分照常運作。
 
-端點與欄位參考 [CodexBar](https://github.com/steipete/CodexBar)（MIT，Copyright (c) 2026 Peter Steinberger），程式是另外寫的。
+帳號以「email 加組織」辨識：同一個人在同一組織的登入會合併成一列，只查一次；同一個 email 的團隊與個人方案額度不同，會分開列並加上組織名稱。Claude 的 email 來自各設定資料夾的 `.claude.json`。對不到設定資料夾、又超過 30 天沒更新的登入收在「已不使用」。
+
+端點與欄位參考 [CodexBar](https://github.com/steipete/CodexBar)（MIT，Copyright (c) 2026 Peter Steinberger），程式是另外寫的。帳號辨識規則參考 [claude-swap](https://github.com/realiti4/claude-swap)（MIT）與 [ClaudeBar](https://github.com/tddworks/ClaudeBar)（Apache-2.0）的做法，沒有使用它們的程式碼。
 
 ## 隱私與憑證
 
 - 憑證只讀不寫，不刷新 token。過期就顯示「需要重新登入」，請回原工具登入。
 - 憑證只存在記憶體，只送到發行它的供應商。網址寫死在程式裡，不跟隨重新導向。
-- Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；重新 build 後簽章改變，需要再允許一次。
+- Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；預設的 ad hoc 簽章每次 build 都會改變，需要再允許一次；用固定的憑證簽章可以避免：`SIGN_IDENTITY="Apple Development" scripts/build.sh`。
 - 同一帳號最多每 10 分鐘查一次，失敗會退避到最長 1 小時。
 - 其餘對外連線只有 [LiteLLM 公開價格表](https://github.com/BerriAI/litellm)，遇到沒有價格的模型才下載，每天最多一次。ccusage 一律以離線模式執行並關閉遙測。
 - 快取在 `~/Library/Application Support/AIUsageBar`，不含對話內容或憑證。刪除 `usage.json` 會重建；刪除 `claude` 會失去已被清除的 session 用量。

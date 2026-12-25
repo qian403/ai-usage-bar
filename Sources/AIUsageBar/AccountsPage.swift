@@ -8,7 +8,15 @@ struct AccountsPage: View {
         TimelineView(.everyMinute) { context in
             ScrollView {
                 LazyVStack(spacing: 12) {
-                    ForEach(model.accounts) { AccountCard(account: $0, now: context.date) }
+                    let accounts = model.accounts
+                    ForEach(accounts.filter { !$0.isUnused }) { AccountCard(account: $0, title: accounts.title(of: $0), now: context.date) }
+                    let unused = accounts.filter(\.isUnused)
+                    if !unused.isEmpty {
+                        DisclosureGroup("已不使用（\(unused.count)）") {
+                            ForEach(unused) { AccountCard(account: $0, title: accounts.title(of: $0), now: context.date) }.padding(.top, 8)
+                        }
+                        .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(20)
             }
@@ -33,16 +41,21 @@ struct AccountsPage: View {
 private struct AccountCard: View {
     @Environment(UsageModel.self) private var model
     let account: Account
+    let title: String
     let now: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(account.provider.name).font(.headline)
-                if let plan = account.plan {
-                    Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(title).font(.headline).truncationMode(.middle).help(title).textSelection(.enabled)
+                        if let plan = account.plan {
+                            Text(plan).font(.caption).padding(.horizontal, 6).padding(.vertical, 2).background(.quaternary, in: .capsule).fixedSize()
+                        }
+                    }
+                    Text(details).font(.callout).foregroundStyle(.secondary).truncationMode(.middle).help(details)
                 }
-                Text(account.identity ?? account.origin).foregroundStyle(.secondary).truncationMode(.middle).help(account.origin)
                 Spacer(minLength: 12)
                 status.font(.callout).foregroundStyle(.secondary).layoutPriority(1)
             }
@@ -72,6 +85,17 @@ private struct AccountCard: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quinary, in: .rect(cornerRadius: 10))
+    }
+
+    /// 次要資訊：哪一家、組織、登入在哪些工具。
+    private var details: String {
+        ([account.identity == nil ? nil : account.provider.name, title.contains(account.organization ?? "\u{0}") ? nil : account.organization]
+            .compactMap(\.self) + [account.origins.filter { $0 != account.provider.name }.joined(separator: "、"), oldLogin])
+            .filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    private var oldLogin: String {
+        guard account.meters.isEmpty, let date = account.loginUpdatedAt, now.timeIntervalSince(date) > 30 * 86_400 else { return "" }
+        return "上次登入 " + date.formatted(.dateTime.year().month(.twoDigits).day(.twoDigits).locale(.taiwan))
     }
 
     private func sourceText(_ date: Date) -> String { "\(account.source.label) · \(shortDuration(now.timeIntervalSince(date))) 前" }

@@ -257,14 +257,79 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
             #expect(request.map { $0.httpMethod == "GET" && $0.url?.scheme == "https" && !$0.url!.absoluteString.contains("Bearer") } ?? true)
         }
     }
-    @Test func codexLoginPicksNewestPerAccount() throws {
-        func file(_ exp: Int, _ id: String) -> [String: Any] {
-            object("{\"tokens\":{\"access_token\":\"\(jwt("{\"exp\":\(exp),\"https://api.openai.com/profile\":{\"email\":\"a@example.com\"}}"))\",\"account_id\":\"\(id)\"}}")
-        }
-        let logins = LoginFiles.newestPerAccount([file(100, "A"), file(900, "A"), file(50, "B")].compactMap { LoginFiles.codex($0, origin: "f") })
-        #expect(logins.count == 2 && logins[0].expires == Date(timeIntervalSince1970: 900) && logins[0].identity == "a@example.com")
-        #expect(logins[1].isExpired(at: Date(timeIntervalSince1970: 60)))
+    private func codexFile(email: String?, id: String, exp: Int, idTokenEmail: String? = nil) -> [String: Any] {
+        let profile = email.map { ",\"https://api.openai.com/profile\":{\"email\":\"\($0)\"}" } ?? ""
+        let idToken = idTokenEmail.map { ",\"id_token\":\"\(jwt("{\"email\":\"\($0)\"}"))\"" } ?? ""
+        return object("{\"tokens\":{\"access_token\":\"\(jwt("{\"exp\":\(exp)\(profile)}"))\"\(idToken),\"account_id\":\"\(id)\"}}")
+    }
+    @Test func codexEmail() {
+        let direct = LoginFiles.codex(codexFile(email: "a@example.com", id: "A", exp: 900), origin: "f")
+        #expect(direct?.identity == "a@example.com" && direct?.expires == Date(timeIntervalSince1970: 900) && direct?.organizationID == "A")
+        #expect(LoginFiles.codex(codexFile(email: nil, id: "A", exp: 900, idTokenEmail: "b@example.com"), origin: "f")?.identity == "b@example.com")
+        #expect(LoginFiles.codex(codexFile(email: nil, id: "A", exp: 900), origin: "f")?.identity == nil)
         #expect(LoginFiles.codex([:], origin: "") == nil)
+    }
+
+    private func profile(_ origin: String, email: String, org: String, name: String = "Acme", type: String = "claude_team") -> ClaudeProfile {
+        ClaudeProfile(origin: origin, config: Data("""
+        {"oauthAccount":{"emailAddress":"\(email)","organizationUuid":"\(org)","organizationName":"\(name)","organizationType":"\(type)"}}
+        """.utf8))
+    }
+    @Test func claudeProfileFields() {
+        let team = profile("x", email: "a@example.com", org: "o1")
+        #expect(team.email == "a@example.com" && team.organization == "Acme" && team.organizationID == "o1" && team.plan == "Team")
+        // 自動產生的個人組織名稱不顯示
+        #expect(profile("x", email: "a@example.com", org: "o1", name: "a@example.com's Organization", type: "claude_pro").organization == nil)
+        for text in ["{}", "", #"{"oauthAccount":{}}"#, #"{"oauthAccount":null}"#] {
+            #expect(ClaudeProfile(origin: "x", config: Data(text.utf8)) == ClaudeProfile(origin: "x"))
+        }
+        #expect(ClaudeProfile.suffix("/Users/example/.claude").count == 8)
+    }
+    private let day: TimeInterval = 86_400
+    private func groups(_ profiles: [String: ClaudeProfile], items: [(String, TimeInterval)], files: [Login] = []) -> [Account] {
+        let now = Date(timeIntervalSince1970: 100 * day), prefix = "Claude Code-credentials"
+        let list = KeychainLogin.pick(items.map { .init(service: $0.0.isEmpty ? prefix : prefix + "-" + $0.0, account: "me", modified: now - $0.1) }, profiles: profiles)
+        return AccountStore.groups(files: files, items: list, now: now).map(\.account)
+    }
+    @Test func sameEmailAndOrganizationIsOneAccount() {
+        let accounts = groups(["": profile("Claude Code", email: "a@example.com", org: "o1"), "aaaaaaaa": profile("Orca", email: "b@example.com", org: "o2"),
+                               "bbbbbbbb": profile("magpie", email: "B@example.com", org: "o2")], items: [("", 0), ("aaaaaaaa", 40 * day), ("bbbbbbbb", 0)])
+        #expect(accounts.map(\.identity) == ["a@example.com", "b@example.com"])
+        #expect(accounts[1].origins == ["Orca", "magpie"] && accounts[0].isPrimary && !accounts[1].isPrimary)
+        #expect(accounts.title(of: accounts[0]) == "a@example.com" && accounts[0].plan == "Team")
+    }
+    @Test func sameEmailInTwoOrganizationsStaysApart() {
+        let accounts = groups(["": profile("Claude Code", email: "a@example.com", org: "team"),
+                               "aaaaaaaa": profile("Orca", email: "a@example.com", org: "own", name: "a@example.com's Organization")],
+                              items: [("", 0), ("aaaaaaaa", 0)])
+        #expect(accounts.map { accounts.title(of: $0) } == ["a@example.com · Acme", "a@example.com · 個人"])
+    }
+    @Test func onlyOldOrphansAreUnused() {
+        let known = profile("Claude Code", email: "a@example.com", org: "o")
+        let accounts = groups(["": known], items: [("", 90 * day), ("dddddddd", 90 * day), ("eeeeeeee", day)])
+        #expect(accounts.map(\.isUnused) == [false, true, false])
+        #expect(accounts[1].identity == nil && accounts.title(of: accounts[1]) == "Claude" && accounts[1].origins == ["Claude Code（dddddddd）"])
+    }
+    @Test func codexLoginsMergeAcrossTools() {
+        let files = [("A", 100), ("A", 900), ("B", 50)].enumerated().compactMap { index, file in
+            LoginFiles.codex(codexFile(email: "a@example.com", id: file.0, exp: file.1), origin: "f\(index)")
+        }
+        let merged = AccountStore.groups(files: files, items: [], now: .now)
+        #expect(merged.map(\.files.count) == [2, 1] && merged[0].account.origins == ["f0", "f1"])
+    }
+    @Test func desktopReadingOnlyFitsItsOrganization() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        func parse(_ time: Double, version: Int = 2) -> [ToolQuota] {
+            ClaudeDesktopQuota.parse(Data(#"{"version":\#(version),"samples":[{"t":1,"org":"o2","u":{"fh":9,"sd":9}},{"t":\#(time * 1000),"org":"o2","u":{"fh":3,"sd":28}}]}"#.utf8))
+        }
+        let fresh = parse(999_000).current(at: now)
+        #expect(fresh.first?.windows.map(\.usedPercent) == [3, 28])
+        #expect(parse(970_000).current(at: now).first?.windows.map(\.name) == ["每週"]) // 5h 讀數已超過一個區間
+        #expect(parse(999_000, version: 3).isEmpty)
+        #expect(ToolQuota.resolve(fresh, at: now).isEmpty) // 不能當成預設帳號的額度
+        let accounts = [Account(id: "1", provider: .claude, organizationID: "o1", origins: [], state: .needsLogin, isPrimary: true),
+                        Account(id: "2", provider: .claude, organizationID: "o2", origins: [], state: .needsLogin)].filling(from: fresh)
+        #expect(accounts[0].meters.isEmpty && accounts[1].source == .cache("Claude 桌面版"))
     }
     @Test func sharedAuthFileIgnoresUnknownGateways() {
         let logins = LoginFiles.openCode(object(#"{"my-gateway":{"type":"api","key":"k"},"ollama-cloud":{"key":"k"},"github-copilot":{"access":"","refresh":"r","expires":0},"kilo":{"access":"a","expires":5000}}"#), origin: "")
@@ -272,13 +337,15 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect(logins[0].expires == nil && logins[1].expires == Date(timeIntervalSince1970: 5))
     }
     @Test func keychainItems() throws {
-        let items = KeychainLogin.pick([("Claude Code-credentials", "me"), ("Claude Code-credentials-abcd1234", "me"), ("gh:github.com", ""),
-                                        ("gh:github.com", "octo"), ("Other", "x")], profiles: ["abcd1234": "工作"])
-        #expect(items.map(\.origin) == ["Claude Code", "工作", "GitHub CLI"] && items.map(\.isPrimary) == [true, false, false])
+        let items = KeychainLogin.pick([.init(service: "Claude Code-credentials", account: "me"), .init(service: "gh:github.com"),
+                                        .init(service: "gh:github.com", account: "octo"), .init(service: "Other")],
+                                       profiles: ["": profile("Claude Code", email: "a@example.com", org: "o")])
+        #expect(items.map(\.origin) == ["Claude Code", "GitHub CLI"] && items.map(\.isPrimary) == [true, false])
         let login = items[0].parse(Data(#"{"claudeAiOauth":{"accessToken":"t","expiresAt":2000,"subscriptionType":"max"}}"#.utf8))
-        #expect(login?.plan == "Max" && login?.expires == Date(timeIntervalSince1970: 2))
+        #expect(login?.plan == "Max" && login?.expires == Date(timeIntervalSince1970: 2) && login?.identity == "a@example.com")
+        #expect(items[0].parse(Data(#"{"claudeAiOauth":{"accessToken":"t"}}"#.utf8))?.plan == "Team") // 退回設定檔的方案
         #expect(items[0].parse(Data(#"{"mcpOAuth":{}}"#.utf8)) == nil)
-        #expect(items[2].parse(Data("go-keyring-base64:dA==".utf8))?.token.reveal() == "t")
+        #expect(items[1].identity == "octo" && items[1].parse(Data("go-keyring-base64:dA==".utf8))?.token.reveal() == "t")
     }
     @Test func providerResponses() {
         func parse(_ provider: Provider, _ json: String) -> Report? { QuotaAPI.parse(provider, Data(json.utf8)) }
@@ -307,11 +374,12 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
     }
     @Test func duplicatesAndExpiredMeters() {
         let now = Date(timeIntervalSince1970: 1000)
-        let ready = Account(id: "1", provider: .copilot, identity: "Octo", meters: [Meter("Chat", used: 1, resetsAt: now - 1)!], origin: "b", state: .ready)
-        let locked = Account(id: "2", provider: .copilot, identity: "octo", origin: "a", state: .needsAuthorization)
-        #expect(AccountStore.visible([locked, ready], at: now - 10).map(\.id) == ["1"])
+        let ready = Account(id: "1", provider: .copilot, identity: "Octo", meters: [Meter("Chat", used: 1, resetsAt: now - 1)!], origins: ["b"], state: .ready)
+        let locked = Account(id: "2", provider: .copilot, identity: "octo", origins: ["a"], state: .needsAuthorization)
+        let merged = AccountStore.visible([locked, ready], at: now - 10)
+        #expect(merged.map(\.id) == ["1"] && Set(merged[0].origins) == ["a", "b"])
         #expect(AccountStore.visible([ready], at: now)[0].state == .outdated)
-        var claude = Account(id: "3", provider: .claude, origin: "c", state: .needsAuthorization, isPrimary: true)
+        var claude = Account(id: "3", provider: .claude, origins: ["c"], state: .needsAuthorization, isPrimary: true)
         let backup = ToolQuota(tool: "claude", source: .snapshot("Claude Code"), updatedAt: now, windows: [Meter("5h", used: 9, resetsAt: nil)!])
         #expect([claude].filling(from: [backup])[0].source == .snapshot("Claude Code") && [claude].liveQuotas.isEmpty)
         claude.isPrimary = false

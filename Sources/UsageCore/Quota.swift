@@ -10,7 +10,7 @@ public enum QuotaSource: Hashable, Sendable {
     case cache(String)
 
     public var label: String {
-        switch self { case .live: "即時"; case .snapshot(let name): "\(name) 快照"; case .cache(let name): "\(name) 快取" }
+        switch self { case .live: "即時"; case .snapshot(let name): "\(name) 快照"; case .cache(let name): name.hasSuffix("版") ? "\(name)快取" : "\(name) 快取" }
     }
     /// 超過這個時間就改用下一層。
     var freshFor: TimeInterval { self == .live ? 3600 : 86_400 }
@@ -22,19 +22,21 @@ public struct ToolQuota: Hashable, Sendable, Identifiable {
     public var source: QuotaSource
     public var updatedAt: Date
     public var windows: [Meter]
+    /// 知道讀數屬於哪個組織時才有，只能給同組織的帳號用。
+    var organizationID: String?
     public var id: String { tool }
 
     /// 已過重置時間的讀數不再成立，不能顯示。
     public func current(at now: Date) -> ToolQuota? {
-        let live = windows.filter { $0.resetsAt.map { $0 > now } ?? true }
-        return live.isEmpty ? nil : ToolQuota(tool: tool, source: source, updatedAt: updatedAt, windows: live)
+        let live = windows.filter { $0.isValid(at: now) }
+        return live.isEmpty ? nil : ToolQuota(tool: tool, source: source, updatedAt: updatedAt, windows: live, organizationID: organizationID)
     }
     public func isStale(at now: Date) -> Bool { now.timeIntervalSince(updatedAt) > 86_400 }
 
     /// 依序選第一個還新鮮的來源；都不新鮮就用最新的一筆，由畫面標成舊資料。
     public static func resolve(_ candidates: [ToolQuota], at now: Date) -> [ToolQuota] {
         ["claude", "codex", "antigravity"].compactMap { tool in
-            let usable = candidates.filter { $0.tool == tool }.compactMap { $0.current(at: now) }
+            let usable = candidates.filter { $0.tool == tool && $0.organizationID == nil }.compactMap { $0.current(at: now) }
             return usable.first { now.timeIntervalSince($0.updatedAt) <= $0.source.freshFor } ?? usable.max { $0.updatedAt < $1.updatedAt }
         }
     }
@@ -51,10 +53,20 @@ public extension [ToolQuota] {
 public struct LocalQuotas: Sendable {
     private static let claudeFile = URL(filePath: expand("~/.claude.json"))
     private static let orcaFile = URL.applicationSupportDirectory.appending(path: "orca/orca-usage-readings.json")
+    private static let desktopFile = URL.applicationSupportDirectory.appending(path: "Claude/plan-usage-history.json")
     private var claude: (date: Date, quota: ToolQuota?)?
     private var orca: (date: Date, quotas: [ToolQuota])?
 
+    private var desktop: (date: Date, quotas: [ToolQuota])?
+
     public init() {}
+
+    /// Claude 桌面版的讀數，附組織 ID。
+    public mutating func readDesktop() -> [ToolQuota] {
+        let date = modified(URL(filePath: Self.desktopFile.path))
+        if desktop?.date != date { desktop = (date, (try? Data(contentsOf: Self.desktopFile)).map(ClaudeDesktopQuota.parse) ?? []) }
+        return desktop?.quotas ?? []
+    }
 
     /// 依優先順序：工具自己的快照在前，其他 app 的快取在後。檔案沒變就不重讀。
     public mutating func read(codex: [RateLimit]) -> [ToolQuota] {
@@ -62,6 +74,25 @@ public struct LocalQuotas: Sendable {
         if claude?.date != claudeDate { claude = (claudeDate, (try? Data(contentsOf: Self.claudeFile)).flatMap(ClaudeSnapshot.parse)) }
         if orca?.date != orcaDate { orca = (orcaDate, (try? Data(contentsOf: Self.orcaFile)).map { OrcaQuota.parse($0) } ?? []) }
         return [claude?.quota, CodexLimits.quota(codex)].compactMap(\.self) + (orca?.quotas ?? [])
+    }
+}
+
+/// Claude 桌面版的 `plan-usage-history.json`。`fh` 是 5 小時、`sd` 是 7 天，已用同組織帳號的即時查詢核對。
+/// 檔案沒有重置時間，所以超過一個區間的讀數就不採用。
+enum ClaudeDesktopQuota {
+    static func parse(_ data: Data) -> [ToolQuota] {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], json["version"] as? Int == 2,
+              let samples = json["samples"] as? [[String: Any]] else { return [] }
+        let readings = samples.compactMap { sample -> ToolQuota? in
+            guard let time = sample["t"] as? Double, let organization = sample["org"] as? String, let used = sample["u"] as? [String: Any] else { return nil }
+            let date = Date(timeIntervalSince1970: time / 1000)
+            let windows = [("5h", "fh", 18_000.0), ("每週", "sd", 604_800.0)].compactMap { name, key, length -> Meter? in
+                guard let percent = used[key] as? Double, (0...100).contains(percent) else { return nil }
+                return Meter(name, used: percent, resetsAt: nil, validUntil: date + length)
+            }
+            return windows.isEmpty ? nil : ToolQuota(tool: "claude", source: .cache("Claude 桌面版"), updatedAt: date, windows: windows, organizationID: organization)
+        }
+        return Dictionary(grouping: readings) { $0.organizationID }.values.compactMap { $0.max { $0.updatedAt < $1.updatedAt } }
     }
 }
 

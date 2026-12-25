@@ -14,6 +14,8 @@ struct Backoff: Equatable {
 /// 抓取各帳號額度。憑證只留在這個 actor 的記憶體。
 public actor AccountStore {
     private var keychain: [String: Login] = [:]
+    /// 讀不到的 Keychain 項目與原因。
+    private var unread: [String: Account.State] = [:]
     private var backoffs: [String: Backoff] = [:]
     private var last: [String: Account] = [:]
     private var attemptedAt: [String: Date] = [:]
@@ -33,6 +35,45 @@ public actor AccountStore {
         }
     }
 
+    /// 一個帳號的所有登入，散在檔案與 Keychain。
+    struct Group {
+        var account: Account
+        var files: [Login] = []
+        var items: [KeychainLogin] = []
+    }
+
+    static func groups(files: [Login], items: [KeychainLogin], now: Date) -> [Group] {
+        var groups: [String: Group] = [:], order: [String] = []
+        func add(_ provider: Provider, _ identity: String?, _ organization: String?, _ organizationID: String?, _ plan: String?,
+                 _ origin: String, _ fallback: String, _ change: (inout Group) -> Void) {
+            let key = Account.key(provider, identity: identity, organizationID: organizationID, fallback: fallback)
+            if groups[key] == nil {
+                groups[key] = Group(account: Account(id: key, provider: provider, identity: identity, organization: organization,
+                                                     organizationID: organizationID, origins: [], state: .needsLogin))
+                order.append(key)
+            }
+            if !groups[key]!.account.origins.contains(origin) { groups[key]!.account.origins.append(origin) }
+            groups[key]!.account.plan = groups[key]!.account.plan ?? plan
+            change(&groups[key]!)
+        }
+        for login in files {
+            add(login.provider, login.identity, login.organization, login.organizationID, login.plan, login.origin, login.origin) {
+                $0.files.append(login)
+                if login.provider == .codex && login.origin == "Codex" { $0.account.isPrimary = true }
+            }
+        }
+        for item in items {
+            add(item.provider, item.identity, item.organization, item.organizationID, item.plan, item.origin, item.id) {
+                $0.items.append(item)
+                if item.isPrimary { $0.account.isPrimary = true }
+                $0.account.loginUpdatedAt = [$0.account.loginUpdatedAt, item.modified].compactMap(\.self).max()
+                // 對不到資料夾不代表沒在用，還要很久沒更新才算。
+                $0.account.isUnused = item.isOrphan && now.timeIntervalSince(item.modified ?? .distantPast) > 30 * 86_400
+            }
+        }
+        return order.compactMap { groups[$0] }
+    }
+
     /// 同一帳號自動更新至少隔 10 分鐘，手動至少隔 1 分鐘。
     public func refresh(_ scope: Scope, manual: Bool = false) async -> [Account] {
         let now = Date(), interval: TimeInterval = manual ? 60 : 590
@@ -41,68 +82,72 @@ public actor AccountStore {
             attemptedAt[id] = now
             return true
         }
-        var known: Set = ["antigravity", "windsurf"], pending: [(String, Login)] = []
-        for login in LoginFiles.all() where scope.includes(login.provider) {
-            let id = "\(login.provider.rawValue)|\(login.origin)"
-            known.insert(id)
-            if isDue(id) { pending.append((id, login)) }
-        }
-        for item in KeychainLogin.list() where scope.includes(item.provider) {
-            known.insert(item.id)
-            guard isDue(item.id) else { continue }
-            if keychain[item.id]?.isExpired(at: now) ?? true { await load(item, interactive: false) }
-            if let login = keychain[item.id] { pending.append((item.id, login)) }
-        }
+        let groups = Self.groups(files: LoginFiles.all().filter { scope.includes($0.provider) },
+                                 items: KeychainLogin.list().filter { scope.includes($0.provider) }, now: now)
+        let due = groups.filter { isDue($0.account.id) }
         let runAgy = scope.includes(.antigravity) && isDue("antigravity")
-        await withTaskGroup(of: Void.self) { group in
-            for (id, login) in pending { group.addTask { await self.fetch(id, login) } }
-            if runAgy { group.addTask { await self.antigravity() } }
+        await withTaskGroup(of: Void.self) { tasks in
+            for group in due { tasks.addTask { await self.update(group, interactive: false) } }
+            if runAgy { tasks.addTask { await self.antigravity() } }
         }
         if scope.includes(.windsurf) { windsurf(at: now) }
+        let known = Set(groups.map(\.account.id)).union(["antigravity", "windsurf"])
         last = last.filter { known.contains($0.key) || !scope.includes($0.value.provider) }
         return visible(at: Date())
     }
 
     /// 擁有者按下授權。macOS 會自己跳視窗詢問。
     public func authorize(_ id: String) async -> [Account] {
-        if let item = KeychainLogin.list().first(where: { $0.id == id }) {
-            await load(item, interactive: true)
-            if let login = keychain[id] {
-                backoffs[id] = nil
-                await fetch(id, login)
-            }
+        let groups = Self.groups(files: LoginFiles.all(), items: KeychainLogin.list(), now: Date())
+        if let group = groups.first(where: { $0.account.id == id }) {
+            backoffs[id] = nil
+            await update(group, interactive: true)
         }
         return visible(at: Date())
     }
 
-    private func placeholder(_ item: KeychainLogin) -> Account {
-        Account(id: item.id, provider: item.provider, identity: item.provider == .copilot ? item.account : nil, origin: item.origin, state: .needsAuthorization, isPrimary: item.isPrimary)
+    /// 從最晚到期的登入開始試，成功就停，所以同一帳號通常只查一次。
+    private func update(_ group: Group, interactive: Bool) async {
+        let now = Date(), id = group.account.id
+        var account = last[id] ?? group.account
+        (account.origins, account.isPrimary, account.isUnused, account.loginUpdatedAt) =
+            (group.account.origins, group.account.isPrimary, group.account.isUnused, group.account.loginUpdatedAt)
+        var logins = group.files
+        for item in group.items {
+            if keychain[item.id]?.isExpired(at: now) ?? true { await load(item, interactive: interactive) }
+            if let login = keychain[item.id] { logins.append(login) }
+            // 已經拿到能用的就不必再為同一帳號多問一次。
+            if interactive, keychain[item.id]?.isExpired(at: now) == false { break }
+        }
+        account.plan = logins.lazy.compactMap(\.plan).first ?? account.plan
+        let usable = logins.filter { !$0.isExpired(at: now) }.sorted { $0.expires ?? .distantFuture > $1.expires ?? .distantFuture }
+        if usable.isEmpty {
+            // 先前查到的數字留著，畫面會依時間標成舊資料或換下一層來源。
+            account.state = group.items.contains { unread[$0.id] == .needsAuthorization } ? .needsAuthorization : .needsLogin
+            if account.state == .needsLogin { account.meters = [] }
+        } else if backoffs[id, default: Backoff()].until <= now {
+            for login in usable {
+                await fetch(login, into: &account, at: now)
+                if account.state != .needsLogin { break }
+                for item in group.items where item.origin == login.origin { keychain[item.id] = nil }
+            }
+        }
+        last[id] = account
     }
 
     private func load(_ item: KeychainLogin, interactive: Bool) async {
         keychain[item.id] = nil
+        unread[item.id] = nil
         switch await item.read(interactive: interactive) {
         case .login(let login): keychain[item.id] = login
-        case .denied:
-            // 先前查到的數字留著，畫面會依時間標成舊資料或換下一層來源。
-            if last[item.id] == nil { last[item.id] = placeholder(item) }
-            last[item.id]?.state = .needsAuthorization
-        case .unusable:
-            last[item.id] = placeholder(item)
-            last[item.id]?.state = .needsLogin
+        case .denied: unread[item.id] = .needsAuthorization
+        case .unusable: unread[item.id] = .needsLogin
         }
     }
 
-    private func fetch(_ id: String, _ login: Login) async {
-        let now = Date()
-        var account = last[id] ?? Account(id: id, provider: login.provider, origin: login.origin, state: .ready)
-        account.origin = login.origin
-        account.isPrimary = account.isPrimary || id == "codex|~/.codex/auth.json" || id.hasPrefix("keychain|Claude Code-credentials|")
-        account.identity = account.identity ?? login.identity
-        account.plan = account.plan ?? login.plan
-        defer { last[id] = account }
-        guard !login.isExpired(at: now) else { account.state = .needsLogin; account.meters = []; return }
-        guard backoffs[id, default: Backoff()].until <= now, let request = QuotaAPI.request(login) else { return }
+    private func fetch(_ login: Login, into account: inout Account, at now: Date) async {
+        let id = account.id
+        guard let request = QuotaAPI.request(login) else { return }
         do {
             let (data, response) = try await session.data(for: request)
             let http = response as? HTTPURLResponse, status = http?.statusCode ?? 0
@@ -113,7 +158,7 @@ public actor AccountStore {
             }
             backoffs[id, default: Backoff()].fail(at: now, retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init))
             switch status {
-            case 401, 403: account.state = .needsLogin; account.meters = []; keychain[id] = nil
+            case 401, 403: account.state = .needsLogin; account.meters = []
             case 429: account.state = .failed("暫時限流")
             case 200: account.state = .failed("回應格式已變更")
             default: account.state = .failed("HTTP \(status)")
@@ -129,7 +174,7 @@ public actor AccountStore {
         let id = "antigravity", now = Date()
         let paths = ["~/.local/bin/agy", "/opt/homebrew/bin/agy", "/usr/local/bin/agy"].map(expand)
         guard let path = paths.first(where: FileManager.default.isExecutableFile), backoffs[id, default: Backoff()].until <= now else { return }
-        var account = last[id] ?? Account(id: id, provider: .antigravity, origin: "agy usage", state: .ready, isPrimary: true)
+        var account = last[id] ?? Account(id: id, provider: .antigravity, origins: ["agy usage"], state: .ready, isPrimary: true)
         defer { last[id] = account }
         // PATH 不含 /usr/bin，沒登入時它也無法叫出瀏覽器。
         let environment = ["HOME": NSHomeDirectory(), "PATH": "/var/empty", "BROWSER": "/usr/bin/false", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"]
@@ -147,7 +192,7 @@ public actor AccountStore {
         let path = "~/Library/Application Support/Windsurf/User/globalStorage/state.vscdb"
         guard let text = sqliteRows(expand(path), "select value from ItemTable where key = 'windsurf.settings.cachedPlanInfo'").first?.first,
               let report = QuotaAPI.parse(.windsurf, Data(text.utf8)) else { return }
-        var account = Account(id: "windsurf", provider: .windsurf, origin: path, state: .ready)
+        var account = Account(id: "windsurf", provider: .windsurf, origins: ["Windsurf"], state: .ready)
         account.apply(report, at: modified(URL(filePath: expand(path))))
         account.source = .snapshot("Windsurf")
         last["windsurf"] = account
@@ -159,14 +204,14 @@ public actor AccountStore {
         accounts.map { account in
             var account = account
             // 重置時間已過的數字不再成立。
-            let live = account.meters.filter { $0.resetsAt.map { $0 > now } ?? true }
+            let live = account.meters.filter { $0.isValid(at: now) }
             if live.count < account.meters.count {
                 account.meters = live
                 if live.isEmpty, account.state == .ready { account.state = .outdated }
             }
             return account
         }
-        .sorted { (order($0.provider), $0.origin) < (order($1.provider), $1.origin) }
+        .sorted { (order($0.provider), $0.isPrimary ? 0 : 1, $0.id) < (order($1.provider), $1.isPrimary ? 0 : 1, $1.id) }
         .deduplicated()
     }
     private static func order(_ provider: Provider) -> Int { Provider.allCases.firstIndex(of: provider)! }

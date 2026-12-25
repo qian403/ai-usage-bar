@@ -8,6 +8,8 @@ struct Login: Sendable {
     var token: Secret
     var accountID: String?
     var identity: String?
+    var organization: String?
+    var organizationID: String?
     var plan: String?
     var expires: Date?
     var origin: String
@@ -20,29 +22,19 @@ enum LoginFiles {
         func json(_ path: String) -> [String: Any] {
             (try? Data(contentsOf: URL(filePath: expand(path)))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         }
-        let codex = ["~/.codex/auth.json", "~/.codex-oauth/auth.json",
-                     "~/Library/Application Support/orca/codex-runtime-home/home/auth.json"].compactMap { Self.codex(json($0), origin: $0) }
-        let shared = ["~/.local/share/opencode/auth.json", "~/.local/share/kilo/auth.json", "~/.pi/agent/auth.json"]
-            .flatMap { openCode(json($0), origin: $0) }
-        return newestPerAccount(codex + shared) + [cursor()].compactMap(\.self)
-    }
-
-    /// 同一個 ChatGPT 帳號常登入在多個工具，只用到期日最晚的那份。
-    static func newestPerAccount(_ logins: [Login]) -> [Login] {
-        var result: [Login] = []
-        for login in logins {
-            if let id = login.accountID, let index = result.firstIndex(where: { $0.provider == login.provider && $0.accountID == id }) {
-                if login.expires ?? .distantPast > result[index].expires ?? .distantPast { result[index] = login }
-            } else { result.append(login) }
-        }
-        return result
+        let codex = [("Codex", "~/.codex/auth.json"), ("Codex OAuth", "~/.codex-oauth/auth.json"),
+                     ("Orca", "~/Library/Application Support/orca/codex-runtime-home/home/auth.json")].compactMap { Self.codex(json($1), origin: $0) }
+        let shared = [("OpenCode", "~/.local/share/opencode/auth.json"), ("Kilo", "~/.local/share/kilo/auth.json"), ("pi", "~/.pi/agent/auth.json")]
+            .flatMap { openCode(json($1), origin: $0) }
+        return codex + shared + [cursor()].compactMap(\.self)
     }
 
     static func codex(_ json: [String: Any], origin: String) -> Login? {
         guard let tokens = json["tokens"] as? [String: Any], let raw = tokens["access_token"] as? String, let token = Secret(raw) else { return nil }
-        let claims = jwtClaims(raw), auth = claims["https://api.openai.com/auth"] as? [String: Any]
-        return Login(provider: .codex, token: token, accountID: tokens["account_id"] as? String,
-                     identity: (claims["https://api.openai.com/profile"] as? [String: Any])?["email"] as? String,
+        let claims = jwtClaims(raw), auth = claims["https://api.openai.com/auth"] as? [String: Any], id = tokens["account_id"] as? String
+        return Login(provider: .codex, token: token, accountID: id,
+                     identity: (claims["https://api.openai.com/profile"] as? [String: Any])?["email"] as? String
+                         ?? jwtClaims(tokens["id_token"] as? String ?? "")["email"] as? String, organizationID: id,
                      plan: (auth?["chatgpt_plan_type"] as? String)?.capitalized, expires: jwtExpiry(claims), origin: origin)
     }
 
@@ -53,7 +45,7 @@ enum LoginFiles {
             let access = entry["access"] as? String
             let expires = (entry["expires"] as? Double).flatMap { $0 > 0 ? Date(timeIntervalSince1970: $0 / 1000) : nil }
             func login(_ provider: Provider, _ token: String?, id: String? = nil, identity: String? = nil, expires: Date? = nil) -> Login? {
-                Secret(token).map { Login(provider: provider, token: $0, accountID: id, identity: identity, expires: expires, origin: origin) }
+                Secret(token).map { Login(provider: provider, token: $0, accountID: id, identity: identity, organizationID: id, expires: expires, origin: origin) }
             }
             switch name {
             case "openai", "openai-codex":
@@ -72,7 +64,7 @@ enum LoginFiles {
     private static func cursor() -> Login? {
         let path = "~/Library/Application Support/Cursor/User/globalStorage/state.vscdb"
         let rows = sqliteRows(expand(path), "select key, value from ItemTable where key in ('cursorAuth/accessToken','cursorAuth/cachedEmail','cursorAuth/stripeMembershipType')")
-        return cursor(rows.reduce(into: [:]) { $0[$1[0]] = $1[1] }, origin: path)
+        return cursor(rows.reduce(into: [:]) { $0[$1[0]] = $1[1] }, origin: "Cursor")
     }
     static func cursor(_ values: [String: String], origin: String) -> Login? {
         // 新版 Cursor 會加密 token，那種不解，視為沒有登入資料。
@@ -93,44 +85,92 @@ enum LoginFiles {
     private static func jwtExpiry(_ claims: [String: Any]) -> Date? { (claims["exp"] as? Double).map { Date(timeIntervalSince1970: $0) } }
 }
 
+/// Claude Code 設定資料夾裡的帳號資料。這是一般設定檔，不含憑證。
+struct ClaudeProfile: Equatable, Sendable {
+    var origin: String
+    var email: String?
+    var organization: String?
+    var organizationID: String?
+    var plan: String?
+
+    init(origin: String, config: Data? = nil) {
+        self.origin = origin
+        guard let config, let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
+              let account = json["oauthAccount"] as? [String: Any] else { return }
+        email = account["emailAddress"] as? String
+        organizationID = account["organizationUuid"] as? String
+        // 個人帳號的組織名稱是自動產生的「<email>'s Organization」，沒有資訊量。
+        organization = (account["organizationName"] as? String).flatMap { name in name.contains(email ?? "\u{0}") ? nil : name }
+        plan = (account["organizationType"] as? String).map { $0.replacing(/^claude_/, with: "").capitalized }
+    }
+
+    /// Keychain 項目的後綴是設定資料夾路徑 SHA-256 的前 8 碼；預設項目沒有後綴。
+    static func suffix(_ folder: String) -> String {
+        SHA256.hash(data: Data(folder.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func all() -> [String: ClaudeProfile] {
+        func profile(_ folder: String, _ origin: String) -> ClaudeProfile {
+            let config = [".config.json", ".claude.json"].lazy.compactMap { try? Data(contentsOf: URL(filePath: "\(folder)/\($0)")) }.first
+            return ClaudeProfile(origin: origin, config: config)
+        }
+        func children(_ parent: String, _ suffix: String = "") -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: expand(parent))) ?? []).map { "\(expand(parent))/\($0)\(suffix)" }
+        }
+        var result = ["": ClaudeProfile(origin: "Claude Code", config: try? Data(contentsOf: URL(filePath: expand("~/.claude.json"))))]
+        let folders = ["~/.claude", "~/.config/claude"].map { (expand($0), "Claude Code（\($0)）") }
+            + children("~/Library/Application Support/orca/claude-profiles", "/home").map { ($0, "Orca") }
+            + children("~/.config/magpie/claude-accounts").map { ($0, "magpie") }
+        for (folder, origin) in folders where FileManager.default.fileExists(atPath: folder) { result[suffix(folder)] = profile(folder, origin) }
+        return result
+    }
+}
+
 /// Keychain 裡的登入。列出項目只讀屬性，不會跳視窗；讀內容走系統 API，由 macOS 詢問擁有者。
 struct KeychainLogin: Sendable, Hashable {
     var provider: Provider
     var service: String
     var account: String
     var origin: String
+    var identity: String?
+    var organization: String?
+    var organizationID: String?
+    var plan: String?
+    var modified: Date?
+    /// 對不到任何現存的設定資料夾。
+    var isOrphan = false
     var id: String { "keychain|\(service)|\(account)" }
+
+    struct Item { var service: String; var account = ""; var modified: Date? }
 
     static func list() -> [KeychainLogin] {
         let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecMatchLimit: kSecMatchLimitAll, kSecReturnAttributes: true]
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let items = result as? [[CFString: Any]] else { return [] }
         return pick(items.compactMap { item in
-            (item[kSecAttrService] as? String).map { ($0, item[kSecAttrAccount] as? String ?? "") }
-        }, profiles: claudeProfiles())
+            (item[kSecAttrService] as? String).map {
+                Item(service: $0, account: item[kSecAttrAccount] as? String ?? "", modified: item[kSecAttrModificationDate] as? Date)
+            }
+        }, profiles: ClaudeProfile.all())
     }
 
-    static func pick(_ items: [(service: String, account: String)], profiles: [String: String]) -> [KeychainLogin] {
+    static func pick(_ items: [Item], profiles: [String: ClaudeProfile]) -> [KeychainLogin] {
         let prefix = "Claude Code-credentials"
-        return items.compactMap { service, account in
-            if service == prefix { return KeychainLogin(provider: .claude, service: service, account: account, origin: "Claude Code") }
-            if service.hasPrefix(prefix + "-") {
-                let hash = String(service.dropFirst(prefix.count + 1))
-                return KeychainLogin(provider: .claude, service: service, account: account, origin: profiles[hash] ?? "Claude Code（\(hash)）")
+        return items.compactMap { item in
+            if item.service == prefix || item.service.hasPrefix(prefix + "-") {
+                let suffix = String(item.service.dropFirst(prefix.count + 1)), profile = profiles[suffix]
+                return KeychainLogin(provider: .claude, service: item.service, account: item.account,
+                                     origin: profile?.origin ?? "Claude Code（\(suffix)）", identity: profile?.email,
+                                     organization: profile?.organization, organizationID: profile?.organizationID, plan: profile?.plan,
+                                     modified: item.modified, isOrphan: profile == nil)
             }
             // gh 會存兩份相同的，一份沒有帳號名稱。
-            if service == "gh:github.com", !account.isEmpty { return KeychainLogin(provider: .copilot, service: service, account: account, origin: "GitHub CLI") }
+            if item.service == "gh:github.com", !item.account.isEmpty {
+                return KeychainLogin(provider: .copilot, service: item.service, account: item.account, origin: "GitHub CLI",
+                                     identity: item.account, modified: item.modified)
+            }
             return nil
         }.sorted { ($0.service, $0.account) < ($1.service, $1.account) }
-    }
-
-    /// Claude Code 用設定目錄路徑的 SHA-256 前 8 碼區分項目。
-    private static func claudeProfiles() -> [String: String] {
-        let profiles = expand("~/Library/Application Support/orca/claude-profiles")
-        let orca = ((try? FileManager.default.contentsOfDirectory(atPath: profiles)) ?? []).map { ("\(profiles)/\($0)/home", "Claude Code（Orca \($0.prefix(4))）") }
-        return ([(expand("~/.claude"), "Claude Code（~/.claude）")] + orca).reduce(into: [:]) {
-            $0[SHA256.hash(data: Data($1.0.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()] = $1.1
-        }
     }
 
     var isPrimary: Bool { service == "Claude Code-credentials" }
@@ -164,11 +204,12 @@ struct KeychainLogin: Sendable, Hashable {
             var text = String(decoding: data, as: UTF8.self)
             let marker = "go-keyring-base64:"
             if text.hasPrefix(marker) { text = Data(base64Encoded: String(text.dropFirst(marker.count))).map { String(decoding: $0, as: UTF8.self) } ?? "" }
-            return Secret(text).map { Login(provider: .copilot, token: $0, identity: account, origin: origin) }
+            return Secret(text).map { Login(provider: .copilot, token: $0, identity: identity, origin: origin) }
         }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let oauth = json["claudeAiOauth"] as? [String: Any], let token = Secret(oauth["accessToken"] as? String) else { return nil }
-        return Login(provider: .claude, token: token, plan: (oauth["subscriptionType"] as? String)?.capitalized,
+        return Login(provider: .claude, token: token, identity: identity, organization: organization, organizationID: organizationID,
+                     plan: (oauth["subscriptionType"] as? String)?.capitalized ?? plan,
                      expires: (oauth["expiresAt"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }, origin: origin)
     }
 }

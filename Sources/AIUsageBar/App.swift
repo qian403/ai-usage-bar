@@ -76,7 +76,7 @@ final class UsageModel {
         let local = localQuotas.read(codex: snapshot.codexLimits), now = Date()
         let resolved = ToolQuota.resolve(rawAccounts.liveQuotas + local, at: now)
         if resolved != quotas { quotas = resolved }
-        let filled = rawAccounts.filling(from: ToolQuota.resolve(local, at: now))
+        let filled = rawAccounts.filling(from: ToolQuota.resolve(local, at: now) + localQuotas.readDesktop().current(at: now))
         if filled != accounts { accounts = filled }
         let title = title(at: now)
         if title != menuTitle { menuTitle = title }
