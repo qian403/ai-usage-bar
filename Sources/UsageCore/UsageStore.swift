@@ -55,6 +55,8 @@ public actor UsageStore {
     /// 每個 Codex 帳號上次算出的區間，紀錄沒變就不重算。
     private var codex: [CodexSplit.Part: [Block]] = [:]
     private var snapshot = Snapshot()
+    /// 上次算好的某一天每小時用量，以及當時那天的紀錄。
+    private var daySlots: (day: String, rows: Set<UsageRow>, slots: [HourSlot])?
     private var cacheURL: URL { directory.appending(path: "usage.json") }
 
     public init(binary: URL, directory: URL) {
@@ -216,6 +218,37 @@ public actor UsageStore {
         return buckets
     }
 
+    /// 某一天每小時的用量，含費用與 token 種類。那天的紀錄沒變就沿用上次的結果。
+    public func hours(of day: String) async throws -> [HourSlot] {
+        let rows = Set(snapshot.rows.filter { $0.day == day })
+        guard !rows.isEmpty else { return [] }
+        if let daySlots, daySlots.day == day, daySlots.rows == rows { return daySlots.slots }
+        let boundaries = HourSlot.boundaries(of: day, .current), now = Date(), engine = engine
+        var since: [Int: [UsageRow]] = [:]
+        try await withThrowingTaskGroup(of: (Int, [UsageRow]).self) { group in
+            var pending = boundaries.enumerated().filter { $0.element.date <= now }.makeIterator()
+            func next() { if let (index, boundary) = pending.next() { group.addTask { (index, try await engine.rows(since: boundary)) } } }
+            for _ in 0..<4 { next() }
+            while let (index, rows) = try await group.next() {
+                try Task.checkCancellation()
+                since[index] = rows
+                next()
+            }
+        }
+        var slots = HourSlot.slots(boundaries, since: since, day: day)
+        // 自行解析的工具有每則回應的時間，直接分到各小時。
+        let records = adapters.flatMap { adapter in
+            adapter.records(modifiedSince: boundaries[0].date) { time in slots.firstIndex { $0.start <= time && time < $0.end }.map(String.init) ?? "" }
+        }
+        for var row in records {
+            guard let index = Int(row.day) else { continue }
+            row.day = day
+            slots[index].rows.append(row)
+        }
+        daySlots = (day, rows, slots)
+        return slots
+    }
+
     // MARK: 異常消耗
 
     /// 這個小時消耗異常的工作階段。第一次要建立基準，約需十幾秒。
@@ -252,7 +285,7 @@ public actor UsageStore {
     private func readRecords(all: Bool) {
         for adapter in adapters {
             let start = Date()
-            let rows = adapter.records(modifiedSince: all ? .distantPast : snapshot.recordsRead?[adapter.id] ?? .distantPast)
+            let rows = adapter.records(modifiedSince: all ? .distantPast : snapshot.recordsRead?[adapter.id] ?? .distantPast) { Day.key($0) }
             let sessions = Set(rows.map(\.session))
             snapshot.rows.removeAll { $0.tool == adapter.id && sessions.contains($0.session) }
             snapshot.rows += rows

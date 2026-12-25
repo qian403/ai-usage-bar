@@ -29,3 +29,86 @@ import Testing
         #expect(DateSpan.thisWeek.bounds(at: now).from == "2026-06-15" && DateSpan.thisMonth.bounds(at: now).from == "2026-06-01")
     }
 }
+
+@Suite("單日的每小時用量") struct DayHours {
+    private typealias Event = (time: String, tool: String, tokens: Int)
+    private func zone(_ id: String) -> TimeZone { TimeZone(identifier: id)! }
+
+    /// 照 ccusage 的做法：把時間換成指定時區的日期，只留那天以後的。
+    private func slots(_ day: String, _ id: String, _ events: [Event], now: String = "2030-01-01T00:00:00Z") -> [HourSlot] {
+        let boundaries = HourSlot.boundaries(of: day, zone(id)), now = parseISO(now)!
+        var since: [Int: [UsageRow]] = [:]
+        for (index, boundary) in boundaries.enumerated() where boundary.date <= now {
+            since[index] = events.filter { Day.key(parseISO($0.time)!, zone(boundary.zone)) >= boundary.day }
+                .map { UsageRow(day: boundary.day, tool: $0.tool, session: $0.time, model: "m", tokens: Tokens(input: $0.tokens), cost: Double($0.tokens)) }
+        }
+        return HourSlot.slots(boundaries, since: since, day: day)
+    }
+    private func hours(_ slots: [HourSlot], _ id: String, tool: String? = nil) -> [String] {
+        slots.byHour(tool: tool, timeZone: zone(id)).reversed().map { "\($0.label)=\($0.total)" }
+    }
+
+    /// 臺北的今天從 UTC 前一天 16:00 開始。
+    @Test func splitsAtLocalMidnight() {
+        let events: [Event] = [("2026-06-14T15:59:59Z", "claude", 1), ("2026-06-14T16:00:00Z", "claude", 2), ("2026-06-14T16:59:59Z", "codex", 4),
+                               ("2026-06-15T15:59:59Z", "claude", 8), ("2026-06-15T16:00:00Z", "claude", 16)]
+        let day = slots("2026-06-15", "Asia/Taipei", events)
+        #expect(day.count == 24 && hours(day, "Asia/Taipei") == ["00:00=6", "23:00=8"])
+        #expect(hours(day, "Asia/Taipei", tool: "codex") == ["00:00=4"] && day.byHour(timeZone: zone("Asia/Taipei")).map(\.cost) == [8, 6])
+        #expect(hours(slots("2026-06-14", "Asia/Taipei", events), "Asia/Taipei") == ["23:00=1"])
+        #expect(hours(slots("2026-06-16", "Asia/Taipei", events), "Asia/Taipei") == ["00:00=16"])
+    }
+    /// 差半小時或 45 分的時區，午夜前後的用量不能算到隔壁那天。
+    @Test func halfHourTimeZones() {
+        let events: [Event] = [("2026-06-14T18:14:59Z", "claude", 1), ("2026-06-14T18:29:59Z", "claude", 2), ("2026-06-14T18:30:00Z", "claude", 4),
+                               ("2026-06-14T19:00:00Z", "claude", 8), ("2026-06-15T18:14:59Z", "claude", 16), ("2026-06-15T18:29:59Z", "claude", 32), ("2026-06-15T18:30:00Z", "claude", 64)]
+        #expect(hours(slots("2026-06-15", "Asia/Kolkata", events), "Asia/Kolkata") == ["00:00=4", "00:30=8", "23:30=48"])
+        #expect(hours(slots("2026-06-15", "Asia/Kathmandu", events), "Asia/Kathmandu") == ["00:00=6", "00:45=8", "23:45=16"])
+    }
+    @Test func daylightSavingDays() {
+        #expect(slots("2026-03-08", "America/New_York", []).count == 23 && slots("2026-11-01", "America/New_York", []).count == 25)
+        // 01:30 出現兩次，要分成兩段。
+        let events: [Event] = [("2026-11-01T05:30:00Z", "claude", 1), ("2026-11-01T06:30:00Z", "claude", 2)]
+        #expect(hours(slots("2026-11-01", "America/New_York", events), "America/New_York") == ["01:00=1", "01:00=2"])
+    }
+    @Test func todayStopsAtTheCurrentHour() {
+        let events: [Event] = [("2026-06-15T02:10:00Z", "claude", 3)]
+        let day = slots("2026-06-15", "Asia/Taipei", events, now: "2026-06-15T02:20:00Z")
+        #expect(day.count == 11 && hours(day, "Asia/Taipei") == ["10:00=3"])
+    }
+    /// 剛過午夜，或今天還沒開始用。
+    @Test func nothingUsedYet() {
+        let events: [Event] = [("2026-06-14T15:59:00Z", "claude", 3)]
+        let day = slots("2026-06-15", "Asia/Taipei", events, now: "2026-06-14T16:00:00Z")
+        #expect(day.count == 1 && day.byHour().isEmpty)
+        #expect(RangeSummary(rows: []).headline.total == 0 && RangeSummary(rows: []).tools.isEmpty)
+    }
+    @Test func afternoonUses24HourTime() {
+        let events: [Event] = [("2026-06-15T05:00:00Z", "claude", 1)]
+        #expect(hours(slots("2026-06-15", "Asia/Taipei", events), "Asia/Taipei") == ["13:00=1"])
+        #expect(Day.time(parseISO("2026-06-15T16:00:00Z")!, zone("Asia/Taipei")) == "00:00")
+    }
+    @Test func unpricedUsageHasNoCost() {
+        let row = UsageRow(day: "2026-06-15", tool: "claude", session: "s", model: "m", tokens: Tokens(output: 5), cost: nil)
+        let slots = HourSlot.slots(Array(HourSlot.boundaries(of: "2026-06-15", zone("UTC")).prefix(2)), since: [0: [row]], day: "2026-06-15")
+        #expect(slots.first?.rows.first?.cost == nil && slots.byHour().first?.hasPriced == false && slots.byHour().first?.total == 5)
+    }
+    @Test func rangeMovesOnAtMidnight() {
+        let midnight = Day.date("2026-06-15"), rows = ["2026-06-14", "2026-06-15"].map { UsageRow(day: $0, tool: "claude", session: $0, model: "m", tokens: Tokens(input: 1), cost: 1) }
+        func today(_ now: Date) -> [String] { let bounds = DateSpan.today.bounds(at: now); return rows.filtered(tool: nil, from: bounds.from, through: bounds.through).map(\.day) }
+        #expect(today(midnight - 1) == ["2026-06-14"] && today(midnight) == ["2026-06-15"])
+    }
+    @Test func onlySingleDaysUseHours() {
+        let now = Day.date("2026-06-15") + 43_200
+        #expect(DateSpan.singleDay(DateSpan.today.bounds(at: now), at: now) == "2026-06-15")
+        #expect([DateSpan.d3, .d7, .d30, .d90, .all].allSatisfy { DateSpan.singleDay($0.bounds(at: now), at: now) == nil })
+        #expect(DateSpan.singleDay(("2026-06-01", "2026-06-01"), at: now) == "2026-06-01" && DateSpan.singleDay(("2026-06-15", "2026-06-15"), at: now) == "2026-06-15")
+        #expect(DateSpan.singleDay(("2026-06-01", "2026-06-02"), at: now) == nil)
+    }
+    /// 自行解析的工具直接用每則回應的時間分組。
+    @Test func recordsCanBeGroupedByHour() {
+        let json = #"{"requests":[{"timestamp":1000,"modelId":"m","result":{"usage":{"promptTokens":1,"completionTokens":2}}},{"timestamp":3600000,"modelId":"m","result":{"usage":{"promptTokens":4,"completionTokens":0}}}]}"#
+        let rows = VSCodeChat.parse(Data(json.utf8), session: "s", project: nil) { String(Int($0.timeIntervalSince1970) / 3600) }
+        #expect(Dictionary(uniqueKeysWithValues: rows.map { ($0.day, $0.tokens.total) }) == ["0": 3, "1": 4])
+    }
+}

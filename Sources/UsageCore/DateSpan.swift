@@ -10,12 +10,16 @@ public enum DateSpan: String, Codable, CaseIterable, Sendable {
         case .thisWeek: loc("This week"); case .thisMonth: loc("This month"); case .all: loc("All time")
         }
     }
+    /// 起訖是同一天時回傳那一天，圖表改用小時。
+    public static func singleDay(_ bounds: (from: String, through: String), at now: Date) -> String? {
+        bounds.from == min(bounds.through, Day.key(now)) ? bounds.from : nil
+    }
     /// 起訖日期（含）。「3d」是含今天在內的三天。
     public func bounds(at now: Date) -> (from: String, through: String) {
         func back(_ days: Int) -> String { Day.key(Day.calendar(.current).date(byAdding: .day, value: 1 - days, to: now)!) }
         let today = Day.key(now)
         return switch self {
-        case .today: (today, "9999"); case .d3: (back(3), "9999"); case .d7: (back(7), "9999"); case .d30: (back(30), "9999"); case .d90: (back(90), "9999")
+        case .today: (today, today); case .d3: (back(3), "9999"); case .d7: (back(7), "9999"); case .d30: (back(30), "9999"); case .d90: (back(90), "9999")
         case .thisWeek: (Period.week.start(of: today), "9999"); case .thisMonth: (Period.month.start(of: today), "9999"); case .all: ("0000", "9999")
         }
     }

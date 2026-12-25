@@ -40,6 +40,62 @@ enum HourMath {
     }
 }
 
+/// 某一天裡的一個小時，以及那段時間的用量。
+/// 時區和 UTC 差半小時的地方，第一段和最後一段只有半小時，其餘從半點開始，因為 ccusage 只能從整點時區的午夜切。
+public struct HourSlot: Equatable, Sendable {
+    public var start, end: Date
+    /// 依工具與模型合計，不分工作階段。
+    public var rows: [UsageRow]
+    public var id: String { String(Int(start.timeIntervalSince1970)) }
+    public var middle: Date { start + end.timeIntervalSince(start) / 2 }
+
+    /// 某個時刻，以及讓它成為午夜的時區與日期。
+    struct Boundary: Equatable { var date: Date; var zone, day: String }
+
+    /// 一天的每個分界，頭尾是當地的午夜。日光節約時間切換的那天會是 23 或 25 段。
+    static func boundaries(of day: String, _ timeZone: TimeZone) -> [Boundary] {
+        let start = Day.date(day, timeZone), next = Day.key(Day.calendar(timeZone).date(byAdding: .day, value: 1, to: start)!, timeZone)
+        let end = Day.date(next, timeZone)
+        let hours = (Int(start.timeIntervalSince1970 / 3600) + 1)..<Int((end.timeIntervalSince1970 / 3600).rounded(.up))
+        return [Boundary(date: start, zone: timeZone.identifier, day: day)]
+            + hours.map { let (zone, day) = HourMath.midnight(at: $0); return Boundary(date: Date(timeIntervalSince1970: Double($0) * 3600), zone: zone, day: day) }
+            + [Boundary(date: end, zone: timeZone.identifier, day: next)]
+    }
+
+    /// `since[i]` 是第 i 個分界之後的全部用量，相鄰的相減就是那一段的用量。還沒到的分界沒有資料。
+    static func slots(_ boundaries: [Boundary], since: [Int: [UsageRow]], day: String) -> [HourSlot] {
+        zip(boundaries, boundaries.dropFirst()).enumerated().compactMap { index, pair in
+            guard let from = since[index] else { return nil }
+            return HourSlot(start: pair.0.date, end: pair.1.date, rows: subtract(since[index + 1] ?? [], from: from, day: day))
+        }
+    }
+
+    private struct Key: Hashable { var tool, model: String }
+    private static func subtract(_ later: [UsageRow], from rows: [UsageRow], day: String) -> [UsageRow] {
+        func totals(_ rows: [UsageRow]) -> [Key: Summary] {
+            rows.reduce(into: [:]) { $0[Key(tool: $1.tool, model: $1.model), default: Summary(id: "", label: "")].add($1) }
+        }
+        let later = totals(later)
+        return totals(rows).compactMap { key, total in
+            let rest = later[key], tokens = total.tokens - (rest?.tokens ?? Tokens())
+            let used = Tokens(input: max(0, tokens.input), output: max(0, tokens.output), cacheWrite: max(0, tokens.cacheWrite), cacheRead: max(0, tokens.cacheRead))
+            guard used.total > 0 else { return nil }
+            return UsageRow(day: day, tool: key.tool, session: "", model: key.model, tokens: used, cost: total.hasPriced ? max(0, total.cost - (rest?.cost ?? 0)) : nil)
+        }
+    }
+}
+
+public extension Sequence where Element == HourSlot {
+    /// 有用量的小時，由新到舊。
+    func byHour(tool: String? = nil, timeZone: TimeZone = .current) -> [Summary] {
+        compactMap { slot in
+            let rows = slot.rows.filter { tool == nil || $0.tool == tool }
+            guard !rows.isEmpty else { return nil }
+            return rows.reduce(into: Summary(id: slot.id, label: Day.time(slot.start, timeZone))) { $0.add($1) }
+        }.sorted { $0.id > $1.id }
+    }
+}
+
 public extension Sequence where Element == HourBucket {
     /// 星期（0 是週一）乘小時的總量。
     func heatmap(tool: String?, account: String?, from: String, through: String, timeZone: TimeZone = .current) -> [[Int]] {

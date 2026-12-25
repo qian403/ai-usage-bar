@@ -11,14 +11,14 @@ public protocol ToolAdapter: Sendable {
     var watched: [String] { get }
     func projects(for sessions: Set<String>) -> [String: String]
     /// ccusage 不支援的工具自行解析。
-    func records(modifiedSince: Date) -> [UsageRow]
+    func records(modifiedSince: Date, key: (Date) -> String) -> [UsageRow]
     func inventory() -> String?
 }
 
 public extension ToolAdapter {
     var watched: [String] { [] }
     func projects(for sessions: Set<String>) -> [String: String] { [:] }
-    func records(modifiedSince: Date) -> [UsageRow] { [] }
+    func records(modifiedSince: Date, key: (Date) -> String) -> [UsageRow] { [] }
     func inventory() -> String? { nil }
     var isInstalled: Bool { homes.contains { FileManager.default.fileExists(atPath: expand($0)) } }
 }
@@ -92,13 +92,13 @@ struct ClaudeDesktop: ToolAdapter {
     let id = "claude-app", name = locKey("Claude Desktop"), homes = ["/Applications/Claude.app"]
     let watched = ["~/Library/Application Support/Claude/local-agent-mode-sessions",
                    "~/Library/Application Support/Claude-3p/local-agent-mode-sessions"]
-    func records(modifiedSince: Date) -> [UsageRow] {
+    func records(modifiedSince: Date, key: (Date) -> String) -> [UsageRow] {
         watched.flatMap { files(in: $0, extension: "jsonl") }
             .filter { $0.lastPathComponent == "audit.jsonl" && modified($0) > modifiedSince }
-            .flatMap { url in (try? Data(contentsOf: url)).map { Self.parse($0, session: url.deletingLastPathComponent().lastPathComponent) } ?? [] }
+            .flatMap { url in (try? Data(contentsOf: url)).map { Self.parse($0, session: url.deletingLastPathComponent().lastPathComponent, key: key) } ?? [] }
     }
 
-    static func parse(_ data: Data, session: String) -> [UsageRow] {
+    static func parse(_ data: Data, session: String, key: (Date) -> String = { Day.key($0) }) -> [UsageRow] {
         // 同一則回應會寫好幾行，只算最後一行。
         var responses: [String: (Date, String, Tokens)] = [:]
         for line in data.split(separator: UInt8(ascii: "\n")) {
@@ -112,7 +112,7 @@ struct ClaudeDesktop: ToolAdapter {
         }
         var rows: [String: UsageRow] = [:]
         for (time, model, tokens) in responses.values {
-            let day = Day.key(time)
+            let day = key(time)
             var row = rows["\(day)|\(model)"] ?? UsageRow(day: day, tool: "claude-app", session: session, model: model, tokens: Tokens(), cost: nil)
             row.tokens = row.tokens + tokens
             row.lastActivity = max(row.lastActivity ?? time, time)
@@ -233,7 +233,7 @@ struct VSCodeChat: ToolAdapter {
     let watched = ["~/Library/Application Support/Code/User/workspaceStorage",
                    "~/Library/Application Support/Code/User/globalStorage/emptyWindowChatSessions"]
 
-    func records(modifiedSince: Date) -> [UsageRow] {
+    func records(modifiedSince: Date, key: (Date) -> String) -> [UsageRow] {
         let manager = FileManager.default, storage = expand(watched[0])
         var folders = [(expand(watched[1]), String?.none)]
         for workspace in (try? manager.contentsOfDirectory(atPath: storage)) ?? [] {
@@ -249,7 +249,7 @@ struct VSCodeChat: ToolAdapter {
                 .filter { modified($0) > modifiedSince }
                 .flatMap { url in
                     (try? Data(contentsOf: url)).map {
-                        Self.parse($0, session: url.deletingPathExtension().lastPathComponent, project: project)
+                        Self.parse($0, session: url.deletingPathExtension().lastPathComponent, project: project, key: key)
                     } ?? []
                 }
         }
@@ -273,7 +273,7 @@ struct VSCodeChat: ToolAdapter {
     }
 
     /// `.json` 是完整快照；`.jsonl` 是操作紀錄：0 初始值、1 設定、2 附加。
-    static func parse(_ data: Data, session: String, project: String?) -> [UsageRow] {
+    static func parse(_ data: Data, session: String, project: String?, key: (Date) -> String = { Day.key($0) }) -> [UsageRow] {
         func list(_ json: Any?) -> [Request] { (json as? [Any] ?? []).map(Request.init) }
         var requests: [Request] = []
         if let whole = try? JSONSerialization.jsonObject(with: data) as? [String: Any], whole["kind"] == nil {
@@ -303,15 +303,15 @@ struct VSCodeChat: ToolAdapter {
         var rows: [String: UsageRow] = [:]
         for request in requests {
             guard let time = request.time, let input = request.input, let output = request.output else { continue }
-            let date = Date(timeIntervalSince1970: time / 1000), day = Day.key(date)
+            let date = Date(timeIntervalSince1970: time / 1000), day = key(date)
             let raw = request.model ?? "未標示"
             let model = raw.removingPercentEncoding ?? raw
-            let key = "\(day)|\(model)"
-            var row = rows[key] ?? UsageRow(day: day, tool: "vscode", session: session, model: model, project: project,
+            let id = "\(day)|\(model)"
+            var row = rows[id] ?? UsageRow(day: day, tool: "vscode", session: session, model: model, project: project,
                                             tokens: Tokens(), cost: nil)
             row.tokens = row.tokens + Tokens(input: input, output: output)
             row.lastActivity = max(row.lastActivity ?? date, date)
-            rows[key] = row
+            rows[id] = row
         }
         return Array(rows.values)
     }

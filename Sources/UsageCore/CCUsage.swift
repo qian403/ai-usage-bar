@@ -90,6 +90,10 @@ struct CCUsage: Sendable {
             row.agents.map { ($0.agent, HourMath.hour(day: row.period, offset: offset), $0.totalTokens) }
         }
     }
+    /// 某個分界之後的全部用量。
+    func rows(since boundary: HourSlot.Boundary) async throws -> [UsageRow] {
+        try Self.decodeSessions(await run(["session", "--since", boundary.day], zone: boundary.zone), day: boundary.day)
+    }
     /// 某個整點之後，每個工作階段的費用。
     func sessionCosts(since hour: Int) async throws -> [SessionKey: Double] {
         let (zone, day) = HourMath.midnight(at: hour)

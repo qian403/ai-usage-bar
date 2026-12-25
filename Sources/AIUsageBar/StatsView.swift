@@ -20,7 +20,7 @@ enum Page: String, CaseIterable, Identifiable {
 }
 
 /// 工具列的範圍選單。nil 是自訂日期。
-private let pickerSpans: [DateSpan] = [.d3, .d7, .d30, .d90, .all]
+private let pickerSpans: [DateSpan] = [.today, .d3, .d7, .d30, .d90, .all]
 
 struct StatsView: View {
     @Environment(UsageModel.self) private var model
@@ -53,7 +53,7 @@ struct StatsView: View {
 
     private struct Query: Hashable { let tool: String?; let from, through: String; let revision: Int }
 
-    private var bounds: (String, String) {
+    private var bounds: (from: String, through: String) {
         span?.bounds(at: .now) ?? (Day.key(from), Day.key(through))
     }
 
@@ -63,7 +63,7 @@ struct StatsView: View {
 
     private var dates: String {
         let style = Date.FormatStyle.dateTime.year().month(.twoDigits).day(.twoDigits).locale(Localization.locale)
-        return "\(from.formatted(style)) – \(through.formatted(style))"
+        return Day.key(from) == Day.key(through) ? from.formatted(style) : "\(from.formatted(style)) – \(through.formatted(style))"
     }
     /// 目前篩選的名稱，例如「30d · Codex」。
     private var scope: String {
@@ -74,7 +74,7 @@ struct StatsView: View {
         switch page {
         case .overview: OverviewPage()
         case .heatmap: HeatmapPage(tool: tool, bounds: bounds, scope: scope)
-        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope)
+        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope, day: DateSpan.singleDay(bounds, at: .now), tool: tool)
         case .models: BreakdownPage(items: rows.byModel(), title: loc("Model"))
         case .projects: BreakdownPage(items: model.hidingNames(rows.byProject()), title: loc("Project"))
         case .efficiency: EfficiencyPage(from: bounds.0, through: bounds.1, tool: tool)
@@ -91,11 +91,11 @@ struct StatsView: View {
         HStack(alignment: .top, spacing: 24) {
             VStack(alignment: .leading) {
                 Text(loc("From")).font(.headline)
-                DatePicker(loc("From"), selection: $from, in: ...through, displayedComponents: .date)
+                DatePicker(loc("From"), selection: $from, in: ...Calendar.current.startOfDay(for: through).addingTimeInterval(86_399), displayedComponents: .date)
             }
             VStack(alignment: .leading) {
                 Text(loc("To")).font(.headline)
-                DatePicker(loc("To"), selection: $through, in: from...Date.now, displayedComponents: .date)
+                DatePicker(loc("To"), selection: $through, in: Calendar.current.startOfDay(for: from)...Date.now, displayedComponents: .date)
             }
         }
         .datePickerStyle(.graphical).labelsHidden().fixedSize().padding(20)
@@ -138,14 +138,30 @@ private struct UsagePage: View {
     let rows: [UsageRow]
     let lifetime: [UsageRow]
     let scope: String
+    /// 只看一天時是那一天，圖表和表格改用小時。
+    let day: String?
+    let tool: String?
+    @Environment(UsageModel.self) private var model
+    @State private var hours: (day: String, slots: [HourSlot])?
+    @State private var failure: String?
     @State private var period: Period = .day
     @State private var metric: Metric = .cost
     @State private var hovered: Date?
 
-    private struct Bar: Identifiable { let id, series: String; let color: Color; let date: Date; let value: Double }
+    private struct Bar: Identifiable { let id, item, series: String; let color: Color; let date: Date; let value: Double }
+    private struct Query: Hashable { let day: String?; let revision: Int }
+
+    /// 換日期後，新的還沒算好以前不顯示上一個日期的。
+    private var slots: [HourSlot]? { hours.flatMap { $0.day == day ? $0.slots : nil } }
+    private func items(_ tool: String?) -> [Summary] {
+        day == nil ? rows.filter { tool == nil || $0.tool == tool }.by(period) : (slots ?? []).byHour(tool: tool)
+    }
+    private func date(_ item: Summary) -> Date {
+        day == nil ? Day.date(item.id) : slots?.first { $0.id == item.id }?.middle ?? .distantPast
+    }
 
     var body: some View {
-        let table = rows.by(period), summary = RangeSummary(rows: rows)
+        let table = items(tool), summary = RangeSummary(rows: rows)
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .lastTextBaseline, spacing: 24) {
                 figure(scope, summary.headline, size: 36)
@@ -167,15 +183,28 @@ private struct UsagePage: View {
             HStack {
                 Picker(loc("Metric"), selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
                 Spacer()
-                Picker(loc("Period"), selection: $period) {
-                    Text(loc("Day")).tag(Period.day); Text(loc("Week")).tag(Period.week); Text(loc("Month")).tag(Period.month)
+                if day == nil {
+                    Picker(loc("Period"), selection: $period) {
+                        Text(loc("Day")).tag(Period.day); Text(loc("Week")).tag(Period.week); Text(loc("Month")).tag(Period.month)
+                    }
                 }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: false, vertical: true)
-            chart(table).frame(minHeight: 190, maxHeight: 230)
-            SummaryTable(items: table, title: loc("Date"), order: [KeyPathComparator(\.id, order: .reverse)])
+            chart(table).frame(minHeight: 190, maxHeight: 230).overlay {
+                if rows.isEmpty { Text(loc("No usage")).foregroundStyle(.secondary) }
+                else if day != nil, slots == nil {
+                    if let failure { Text(failure).foregroundStyle(.secondary) } else { ProgressView() }
+                }
+            }
+            SummaryTable(items: table, title: day == nil ? loc("Date") : loc("Hour"), order: [KeyPathComparator(\.id, order: .reverse)])
         }
         .padding([.horizontal, .top], 20)
+        .task(id: Query(day: day, revision: model.revision)) {
+            failure = nil
+            guard let day else { return }
+            do { (hours, failure) = ((day, try await model.hours(of: day)), nil) }
+            catch { if !Task.isCancelled { failure = error.localizedDescription } }
+        }
     }
 
     private func figure(_ label: String, _ total: Summary, size: CGFloat, alignment: HorizontalAlignment = .leading) -> some View {
@@ -191,34 +220,49 @@ private struct UsagePage: View {
 
     private func bars() -> [Bar] {
         if metric == .tokens {
-            let items = rows.by(period)
+            let items = items(tool)
             return TokenKind.allCases.flatMap { kind in
-                items.map { Bar(id: $0.id + kind.id, series: kind.id, color: kind.color, date: Day.date($0.id), value: Double(kind.value($0.tokens))) }
+                items.map { Bar(id: $0.id + kind.id, item: $0.id, series: kind.id, color: kind.color, date: date($0), value: Double(kind.value($0.tokens))) }
             }
         }
-        let groups = Dictionary(grouping: rows) { $0.tool }
-        let known = Palette.toolOrder.filter { groups[$0] != nil }
-        return (known + groups.keys.filter { !known.contains($0) }.sorted()).flatMap { tool in
-            groups[tool]!.by(period).filter { $0.cost > 0 }
-                .map { Bar(id: $0.id + tool, series: toolName(tool), color: Palette.tool(tool), date: Day.date($0.id), value: $0.cost) }
+        let used = Set(rows.map(\.tool)), known = Palette.toolOrder.filter(used.contains)
+        return (known + used.subtracting(known).sorted()).flatMap { tool in
+            items(tool).filter { $0.cost > 0 }
+                .map { Bar(id: $0.id + tool, item: $0.id, series: toolName(tool), color: Palette.tool(tool), date: date($0), value: $0.cost) }
         }
     }
 
-    private func chart(_ table: [Summary]) -> some View {
+    @ViewBuilder private func chart(_ table: [Summary]) -> some View {
+        if let day {
+            // 一律畫出整天，看得出現在是幾點。
+            let start = Day.date(day)
+            plot(table).chartXScale(domain: start...Calendar.mondayFirst.date(byAdding: .day, value: 1, to: start)!)
+        } else {
+            plot(table)
+        }
+    }
+
+    private func plot(_ table: [Summary]) -> some View {
         let bars = bars()
         var seen = Set<String>()
         let series = bars.filter { seen.insert($0.series).inserted }
-        let selected = hovered.flatMap { date in table.first { $0.id == period.start(of: Day.key(date)) } }
+        let selected = hovered.flatMap { date in
+            let id = day == nil ? period.start(of: Day.key(date)) : slots?.first { $0.start <= date && date < $0.end }?.id
+            return table.first { $0.id == id }
+        }
         return Chart {
             ForEach(bars) {
-                BarMark(x: .value(loc("Date"), $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.label, $0.value), width: .ratio(0.7))
+                (day == nil
+                    ? BarMark(x: .value(loc("Date"), $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.label, $0.value), width: .ratio(0.7))
+                    : BarMark(x: .value(loc("Hour"), $0.date), y: .value(metric.label, $0.value), width: .fixed(18)))
                     .foregroundStyle(by: .value(loc("Category"), $0.series))
-                    .opacity(selected == nil || Day.key($0.date) == selected?.id ? 1 : 0.4)
+                    .opacity(selected == nil || $0.item == selected?.id ? 1 : 0.4)
             }
             if let selected {
-                RuleMark(x: .value(loc("Date"), Day.date(selected.id), unit: period.component, calendar: .mondayFirst)).foregroundStyle(.clear)
+                (day == nil ? RuleMark(x: .value(loc("Date"), date(selected), unit: period.component, calendar: .mondayFirst)) : RuleMark(x: .value(loc("Hour"), date(selected))))
+                    .foregroundStyle(.clear)
                     .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        tooltip(selected, bars.filter { Day.key($0.date) == selected.id && $0.value > 0 })
+                        tooltip(selected, bars.filter { $0.item == selected.id && $0.value > 0 })
                     }
             }
         }
@@ -227,7 +271,12 @@ private struct UsagePage: View {
         .chartXSelection(value: $hovered)
         .chartXAxis {
             // 週的預設刻度以週日起算，和表格的週一不同；月的預設刻度會重複同一個月。所以都自己給。
-            if period != .day {
+            if day != nil {
+                AxisMarks(values: .stride(by: .hour, count: 3)) { value in
+                    AxisGridLine()
+                    AxisValueLabel { if let date = value.as(Date.self) { Text(Day.time(date)) } }
+                }
+            } else if period != .day {
                 let step = max(1, table.count / 8)
                 AxisMarks(values: stride(from: 0, to: table.count, by: step).map { Day.date(table[$0].id) }) { _ in
                     AxisValueLabel(format: dayFormat(table))

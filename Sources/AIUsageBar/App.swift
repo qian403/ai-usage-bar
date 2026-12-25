@@ -207,6 +207,8 @@ final class UsageModel {
         isLoadingHours = false
     }
 
+    func hours(of day: String) async throws -> [HourSlot] { try await store.hours(of: day) }
+
     // MARK: 快捷鍵
 
     func registerShortcut() {
