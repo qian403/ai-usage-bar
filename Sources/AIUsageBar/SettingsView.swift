@@ -18,6 +18,7 @@ struct SettingsView: View {
             Section("通知") {
                 Toggle("額度達 80%、95% 與重置", isOn: Binding(get: { model.isNotifying }, set: { isOn in Task { await model.setNotifying(isOn) } }))
                 Toggle("工作階段消耗異常", isOn: Binding(get: { model.isWatchingSpikes }, set: { isOn in Task { await model.setWatchingSpikes(isOn) } }))
+                Toggle("每週摘要", isOn: Binding(get: { WeeklyDigestNotifier.shared.isOn }, set: { isOn in Task { await WeeklyDigestNotifier.shared.set(isOn) } }))
             }
             Section {
                 Toggle("快捷鍵", isOn: $model.hasShortcut)

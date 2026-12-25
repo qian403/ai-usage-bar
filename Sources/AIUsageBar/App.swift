@@ -139,6 +139,7 @@ final class UsageModel {
         if title != menuTitle { menuTitle = title }
         history.record(accounts)
         notify(at: now)
+        if !isLoading, error == nil { WeeklyDigestNotifier.shared.check(snapshot.rows, updatedAt: updatedAt, isPrivate: isPrivate, at: now) }
         writeStatus(at: now)
     }
 

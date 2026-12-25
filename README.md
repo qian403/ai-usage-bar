@@ -33,6 +33,10 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 - 每小時用量：用 24 個固定時區各跑一次 ccusage 日報，相減得到，去重規則因此和其他畫面相同。OpenCode 資料庫太大，直接查詢後按當天總量縮放。
 - 工作階段消耗異常：這個小時的費用超過最近 14 天同一工具「每個工作階段每小時」第 95 百分位的兩倍，而且至少 $1；樣本不到 50 筆不判斷。
 - 額度歷史：`quota-history.jsonl`，只在數值改變時寫入，保留 180 天、最多 5 萬筆。
+- 每次 commit 的費用：`RepoLocator` 把工作目錄對到 repo，子資料夾算上層的 repo，worktree 算主 repo；已刪除的 Orca、Codex、Cursor worktree 依路徑裡的 repo 名稱對應，同名的 repo 有兩個以上就不猜。對不到的用量另外列出，不算進平均。只算擁有者自己的 commit（所有分支，不含 merge，rebase 的複本只算一次），從該 repo 第一天有用量起算。只執行 `git log` 與讀取 `user.name`、`user.email`。
+- 快取命中率：cache read 除以 input、cache write、cache read 的總和。VS Code Chat 的紀錄沒有快取欄位，不列入。有些模型供應商不回報快取，會顯示得比實際低。
+- 每週摘要：週一早上九點後發一次，當時沒開機就在那週開機後補發。比較的是 token 數。
+- 平均節奏：一天以上的額度才顯示。供應商有給區間起點就用它，沒有的話月額度從重置時間往回算一個月。
 - `UsageStore`：以「天、工具、session、模型」為單位快取。更新時只重讀最近一天。
 - Claude 桌面版的本機工作階段（`audit.jsonl`）也自行解析，沒有費用資料。
 - 更新由 FSEvents 觸發，最多每 60 秒一次。
