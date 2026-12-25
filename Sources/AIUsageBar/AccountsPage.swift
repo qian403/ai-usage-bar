@@ -10,10 +10,8 @@ struct AccountsPage: View {
             ScrollView {
                 LazyVStack(spacing: 12) {
                     let accounts = model.accounts
-                    if !model.serviceEvents.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) { ForEach(model.serviceEvents) { ServiceEventRow(event: $0) } }
-                            .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.quinary, in: .rect(cornerRadius: 10))
-                    }
+                    ServiceStatusSection(now: context.date)
+                        .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.quinary, in: .rect(cornerRadius: 10))
                     ForEach(accounts.filter { !$0.isUnused }) { AccountCard(account: $0, title: model.title(of: $0), now: context.date) }
                     let unused = accounts.filter(\.isUnused)
                     if !unused.isEmpty {

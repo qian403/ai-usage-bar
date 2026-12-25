@@ -66,12 +66,19 @@ final class UsageModel {
     private(set) var accounts: [Account] = []
     /// 正在發生的服務事件，平常是空的。
     private(set) var serviceEvents: [ServiceEvent] = []
+    /// 有在監測的每一家。
+    private(set) var serviceReports: [ServiceReport] = []
     var serviceSettings = ServiceSettings(from: .standard) {
         didSet {
             serviceSettings.save(to: .standard)
             let watched = watchedServices
             serviceEvents.removeAll { !watched.contains($0.service) }
-            Task { await refreshServices() }
+            serviceReports.removeAll { !watched.contains($0.service) }
+            Task {
+                // 剛勾選的先列出來，不等連線。
+                await showServices()
+                await refreshServices()
+            }
         }
     }
     /// 統計視窗目前的頁面。
@@ -335,11 +342,19 @@ final class UsageModel {
     var usedServices: Set<Service> { Service.used(rows: snapshot.rows, accounts: accounts, at: .now) }
     private var watchedServices: Set<Service> { serviceSettings.watched(used: usedServices) }
 
+    /// 有要監測的服務，但還沒有任何結果，例如剛啟動時。
+    var isAwaitingServices: Bool { serviceSettings.isOn && serviceReports.isEmpty && !watchedServices.isEmpty }
+
     private func refreshServices() async {
         await serviceStore.refresh(watchedServices)
+        await showServices()
+    }
+    private func showServices() async {
+        let known = await serviceStore.reports(of: Set(Service.allCases))
+        await resumed()
         // 等待期間設定可能改過，以現在的為準。
-        let known = await serviceStore.events(of: Set(Service.allCases)), watched = watchedServices
-        let events = known.filter { watched.contains($0.service) }
+        let watched = watchedServices, reports = known.filter { watched.contains($0.service) }, events = reports.compactMap(\.event)
+        if reports != serviceReports { serviceReports = reports }
         if events != serviceEvents { serviceEvents = events }
     }
 

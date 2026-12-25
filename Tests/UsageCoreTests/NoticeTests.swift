@@ -126,6 +126,72 @@ import Testing
         #expect(await server.count == 1)
     }
 
+    // MARK: 摘要
+
+    /// 依網址回答；沒有列出的網址當作連線失敗。
+    private actor Sites {
+        var bodies: [URL: Data] = [:], count = 0
+        func set(_ service: Service, _ body: Data?) { bodies[service.endpoint] = body }
+        func answer(_ request: URLRequest) -> (Data, Int) { count += 1; return bodies[request.url!].map { ($0, 200) } ?? (Data(), 500) }
+    }
+    private var fine: Data { page([("新名稱", "operational")]) }
+
+    @Test func summaryWhenEverythingIsNormal() async {
+        let sites = Sites(), store = ServiceStatusStore { await sites.answer($0) }, services: Set<Service> = [.claude, .github, .kilo]
+        #expect(await store.reports(of: services, at: now).map(\.state) == [.pending, .pending, .pending])
+        for service in services { await sites.set(service, fine) }
+        await store.refresh(services, at: now)
+        let reports = await store.reports(of: services, at: now + 180), summary = ServiceSummary(reports)
+        #expect(reports.map(\.service) == [.claude, .github, .kilo] && reports.allSatisfy { $0.state == .normal && $0.checkedAt == now })
+        #expect((summary.normal, summary.affected, summary.failed, summary.pending) == (3, 0, 0, 0) && summary.checkedAt == now)
+        // 看摘要不會連線。
+        #expect(await sites.count == 3)
+        // 睡眠之類太久沒讀的，不能繼續當成正常。
+        #expect(await store.reports(of: services, at: now + 7200).allSatisfy { $0.state == .pending && $0.checkedAt == now })
+    }
+    @Test func failedServicesAreNotNormal() async {
+        let sites = Sites(), store = ServiceStatusStore { await sites.answer($0) }, services: Set<Service> = [.claude, .github, .kilo]
+        await sites.set(.claude, fine)
+        await sites.set(.github, fine)
+        await sites.set(.kilo, Data("<html>".utf8))
+        await store.refresh(services, at: now)
+        #expect(await store.reports(of: services, at: now).map(\.state) == [.normal, .normal, .failed])
+        // 原本正常、後來讀不到的，保留上次成功的時間。
+        await sites.set(.github, nil)
+        await store.refresh(services, at: now + 600)
+        let reports = await store.reports(of: services, at: now + 600), summary = ServiceSummary(reports)
+        #expect(reports.map(\.state) == [.normal, .failed, .failed] && reports.map(\.checkedAt) == [now + 600, now, nil])
+        #expect((summary.normal, summary.failed) == (1, 2) && summary.checkedAt == now + 600)
+        await sites.set(.github, fine)
+        await store.refresh(services, at: now + 1200)
+        #expect(await store.reports(of: [.github], at: now + 1200) == [ServiceReport(service: .github, state: .normal, checkedAt: now + 1200, isFailing: false)])
+    }
+    @Test func summaryDuringAnIncident() async {
+        let sites = Sites(), store = ServiceStatusStore { await sites.answer($0) }, services: Set<Service> = [.claude, .github]
+        await sites.set(.claude, page([("Claude Code", "major_outage")]))
+        await sites.set(.github, fine)
+        await store.refresh(services, at: now)
+        var reports = await store.reports(of: services, at: now)
+        #expect(reports[0].event?.level == .outage && !reports[0].isFailing && reports[1].state == .normal)
+        #expect((ServiceSummary(reports).affected, ServiceSummary(reports).normal) == (1, 1))
+        // 事件期間讀不到：事件先留著並標明，過期後變成讀取失敗，不會變回正常。
+        await sites.set(.claude, nil)
+        await store.refresh(services, at: now + 600)
+        reports = await store.reports(of: services, at: now + 600)
+        #expect(reports[0].event != nil && reports[0].isFailing && reports[0].checkedAt == now && ServiceSummary(reports).checkedAt == now + 600)
+        #expect(await store.reports(of: [.claude], at: now + 3700).map(\.state) == [.failed])
+    }
+    @Test func nothingIsReportedWhenOff() async {
+        let sites = Sites(), store = ServiceStatusStore { await sites.answer($0) }
+        var settings = ServiceSettings()
+        settings.isOn = false
+        let watched = settings.watched(used: Set(Service.allCases))
+        await store.refresh(watched, at: now)
+        let reports = await store.reports(of: watched, at: now)
+        #expect(reports.isEmpty && ServiceSummary(reports) == ServiceSummary([]) && ServiceSummary(reports).checkedAt == nil)
+        #expect(await sites.count == 0)
+    }
+
     // MARK: 設定
 
     private actor Pages {

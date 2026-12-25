@@ -65,6 +65,17 @@ import Testing
     @Test func defaultsAreValid() {
         for card in OverviewLayout.standard.sections.flatMap(\.cards) { #expect(card.kind.sizes.contains(card.size)) }
     }
+    /// 服務狀態由使用者自己加入，不改動預設版面。
+    @Test func serviceStatusCardIsOptional() {
+        #expect(!OverviewLayout.standard.sections.flatMap(\.cards).contains { $0.kind == .serviceStatus })
+        withDefaults { defaults in
+            var layout = OverviewLayout([OverviewSection("A", [.init(.usage), .init(.serviceStatus)])])
+            layout.save(to: defaults)
+            #expect(OverviewLayout.load(from: defaults) == layout)
+            layout.remove(card: layout.sections[0].cards[1].id)
+            #expect(layout.sections[0].cards.map(\.kind) == [.usage])
+        }
+    }
     /// 任何寬度、任何組合都不重疊、不超出，也保持順序。
     @Test func cardsNeverOverlapOrOverflow() {
         var random = SystemRandomNumberGenerator()

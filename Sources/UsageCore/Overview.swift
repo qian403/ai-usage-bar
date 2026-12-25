@@ -4,7 +4,7 @@ import Foundation
 /// 總覽頁的卡片種類。新增一種卡片：在這裡加一個 case，再到 `OverviewCardView` 接上畫面。
 public enum CardKind: String, Codable, CaseIterable, Sendable {
     case lifetime, usage, trend, dailyHeatmap, hourHeatmap, quota, quotaPace, worth
-    case tools, models, projects, sessions, cacheRate, commitCost, weeklyDigest
+    case tools, models, projects, sessions, cacheRate, commitCost, weeklyDigest, serviceStatus
 
     public enum Option: Sendable { case span, tool, account, metric }
     /// 這種卡片可以調整什麼。
@@ -16,7 +16,7 @@ public enum CardKind: String, Codable, CaseIterable, Sendable {
         case .dailyHeatmap: [.tool, .account, .metric]
         case .hourHeatmap: [.span, .tool, .account]
         case .quota: [.account]
-        case .lifetime, .quotaPace, .worth, .weeklyDigest: []
+        case .lifetime, .quotaPace, .worth, .weeklyDigest, .serviceStatus: []
         }
     }
     /// 圖表太窄就看不清楚，所以不給最小的尺寸。

@@ -4,7 +4,8 @@ import UsageCore
 /// 服務事件，點了打開官方狀態頁。
 struct ServiceEventRow: View {
     let event: ServiceEvent
-    private var state: String { switch event.level { case .maintenance: loc("Maintenance"); case .degraded: loc("Degraded"); case .outage: loc("Outage") } }
+    /// 最近一次讀取失敗時，註明這是多久以前的結果。
+    var age = ""
 
     var body: some View {
         Link(destination: event.service.page) {
@@ -12,8 +13,9 @@ struct ServiceEventRow: View {
                 Image(systemName: event.level == .maintenance ? "wrench.and.screwdriver" : "exclamationmark.icloud")
                     .foregroundStyle(event.level == .maintenance ? AnyShapeStyle(.secondary) : event.level == .outage ? AnyShapeStyle(.red) : AnyShapeStyle(.orange))
                     .frame(width: 18)
-                Text("\(event.service.name) \(state)").fixedSize()
+                Text("\(event.service.name) \(event.level.label)").layoutPriority(1)
                 Text(event.title).foregroundStyle(.secondary).truncationMode(.tail)
+                if !age.isEmpty { Spacer(minLength: 8); Text(age).foregroundStyle(.secondary).fixedSize() }
             }
             .lineLimit(1).contentShape(.rect)
         }

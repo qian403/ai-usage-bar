@@ -103,6 +103,39 @@ public struct ServiceEvent: Hashable, Identifiable, Sendable {
     public var id: Service { service }
 }
 
+/// 一家服務目前知道的狀況。
+public struct ServiceReport: Hashable, Identifiable, Sendable {
+    /// `failed` 是最近一次讀取失敗，`pending` 是還沒讀過或太久沒讀。兩者都不能當成正常。
+    public enum State: Hashable, Sendable { case normal, event(ServiceEvent), failed, pending }
+    public var service: Service
+    public var state: State
+    /// 最後一次成功檢查的時間。
+    public var checkedAt: Date?
+    /// 最近一次讀取失敗。事件會先留著，所以可能和 `event` 同時成立。
+    public var isFailing: Bool
+    public var id: Service { service }
+    public var event: ServiceEvent? { if case .event(let event) = state { event } else { nil } }
+}
+
+/// 一行摘要。每家只算在一種狀態裡，加起來等於監測的家數。
+public struct ServiceSummary: Equatable, Sendable {
+    public private(set) var normal = 0, affected = 0, failed = 0, pending = 0
+    /// 讀得到的服務裡最舊的檢查時間，摘要整體至少新到這個時候。
+    public private(set) var checkedAt: Date?
+
+    public init(_ reports: [ServiceReport]) {
+        for report in reports {
+            switch report.state {
+            case .normal: normal += 1
+            case .event: affected += 1
+            case .failed: failed += 1
+            case .pending: pending += 1
+            }
+        }
+        checkedAt = reports.filter { !$0.isFailing && $0.state != .pending }.compactMap(\.checkedAt).min()
+    }
+}
+
 enum ServiceStatusAPI {
     enum Reading: Equatable { case normal, event(ServiceEvent) }
 
@@ -162,7 +195,9 @@ public actor ServiceStatusStore {
 
     private var attemptedAt: [URL: Date] = [:]
     private var backoffs: [URL: Backoff] = [:]
-    private var events: [Service: (event: ServiceEvent, readAt: Date)] = [:]
+    /// 最後一次成功讀到的內容，沒有事件就是正常。
+    private var readings: [Service: (event: ServiceEvent?, readAt: Date)] = [:]
+    private var failing: Set<Service> = []
     private let fetch: @Sendable (URLRequest) async throws -> (Data, Int)
 
     public init() {
@@ -197,14 +232,15 @@ public actor ServiceStatusStore {
                 }
             }
             for await (url, data) in tasks {
-                let readings = due[url]!.map { service in (service, data.flatMap { ServiceStatusAPI.parse(service, $0) }) }
-                if readings.contains(where: { $0.1 == nil }) { backoffs[url, default: Backoff()].fail(at: now, retryAfter: nil) } else { backoffs[url] = nil }
-                for (service, reading) in readings {
+                let results = due[url]!.map { service in (service, data.flatMap { ServiceStatusAPI.parse(service, $0) }) }
+                if results.contains(where: { $0.1 == nil }) { backoffs[url, default: Backoff()].fail(at: now, retryAfter: nil) } else { backoffs[url] = nil }
+                for (service, reading) in results {
                     switch reading {
-                    case .normal: events[service] = nil
-                    case .event(let event): events[service] = (event, now)
-                    case nil: break
+                    case .normal: readings[service] = (nil, now)
+                    case .event(let event): readings[service] = (event, now)
+                    case nil: failing.insert(service); continue
                     }
+                    failing.remove(service)
                 }
             }
         }
@@ -213,7 +249,16 @@ public actor ServiceStatusStore {
 
     /// 已經讀到的事件，不連線。
     public func events(of services: Set<Service>, at now: Date = .now) -> [ServiceEvent] {
-        events = events.filter { now.timeIntervalSince($0.value.readAt) < Self.expiry }
-        return Service.allCases.filter(services.contains).compactMap { events[$0]?.event }
+        reports(of: services, at: now).compactMap(\.event)
+    }
+
+    /// 每家目前的狀況，不連線。
+    public func reports(of services: Set<Service>, at now: Date = .now) -> [ServiceReport] {
+        Service.allCases.filter(services.contains).map { service in
+            let reading = readings[service], isFailing = failing.contains(service)
+            let current = reading.flatMap { now.timeIntervalSince($0.readAt) < Self.expiry ? $0 : nil }
+            let state: ServiceReport.State = if let event = current?.event { .event(event) } else if isFailing { .failed } else if current != nil { .normal } else { .pending }
+            return ServiceReport(service: service, state: state, checkedAt: reading?.readAt, isFailing: isFailing)
+        }
     }
 }

@@ -7,14 +7,14 @@ extension CardKind {
         switch self {
         case .lifetime: loc("All time"); case .usage: loc("Usage"); case .trend: loc("Trend"); case .dailyHeatmap: loc("Daily heatmap"); case .hourHeatmap: loc("Hour heatmap")
         case .quota: loc("Account quotas"); case .quotaPace: loc("Quota pace"); case .worth: loc("Plan value"); case .tools: loc("Tools"); case .models: loc("Models"); case .projects: loc("Projects")
-        case .sessions: loc("Recent sessions"); case .cacheRate: loc("Cache hit rate"); case .commitCost: loc("Cost per commit"); case .weeklyDigest: loc("Last week")
+        case .sessions: loc("Recent sessions"); case .cacheRate: loc("Cache hit rate"); case .commitCost: loc("Cost per commit"); case .weeklyDigest: loc("Last week"); case .serviceStatus: loc("Service status")
         }
     }
     var icon: String {
         switch self {
         case .lifetime: "infinity"; case .usage: "number"; case .trend: "chart.bar"; case .dailyHeatmap: "calendar"; case .hourHeatmap: "clock"
         case .quota: "person.crop.circle"; case .quotaPace: "gauge.with.needle"; case .worth: "creditcard"; case .tools: "wrench.and.screwdriver"; case .models: "cpu"
-        case .projects: "folder"; case .sessions: "bubble.left.and.bubble.right"; case .cacheRate: "bolt"; case .commitCost: "arrow.triangle.branch"; case .weeklyDigest: "calendar.badge.clock"
+        case .projects: "folder"; case .sessions: "bubble.left.and.bubble.right"; case .cacheRate: "bolt"; case .commitCost: "arrow.triangle.branch"; case .weeklyDigest: "calendar.badge.clock"; case .serviceStatus: "checkmark.icloud"
         }
     }
 }
@@ -56,6 +56,7 @@ struct OverviewCardView: View {
         case .cacheRate: CacheRateCard(span: card.span, tool: card.tool, limit: limit)
         case .commitCost: CommitCostCard(span: card.span, tool: card.tool, limit: limit)
         case .weeklyDigest: WeeklyDigestCard()
+        case .serviceStatus: ServiceStatusCard()
         }
     }
 
