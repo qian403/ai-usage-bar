@@ -20,6 +20,8 @@ public struct Diagnostics: Sendable {
     public var updatedAt: Date?
     public var rows: [UsageRow] = []
     public var accounts: [Account] = []
+    /// 自訂服務商只寫格式與狀態，不寫名稱與網址。
+    public var customProviders: [(provider: CustomProvider, reading: BalanceReading?)] = []
     /// 這台 Mac 用得到的服務。
     public var services: Set<Service> = []
     public var serviceSettings = ServiceSettings()
@@ -54,6 +56,12 @@ public struct Diagnostics: Sendable {
         }
         if accounts.isEmpty { lines.append("- none") }
 
+        if !customProviders.isEmpty { lines += ["", "Custom providers"] }
+        for (index, item) in customProviders.enumerated() {
+            let state = item.reading.map { $0.failure.map { "failed (\($0.code))" } ?? "ready" } ?? "not checked"
+            lines.append("- #\(index + 1) \(item.provider.format?.rawValue ?? "unknown"): \(state), updated \(Self.stamp(item.reading?.updatedAt))")
+        }
+
         lines += ["", "Services"]
         let watched = serviceSettings.watched(used: services)
         if !serviceSettings.isOn { lines.append("- monitoring off") }
@@ -83,7 +91,10 @@ public struct Diagnostics: Sendable {
     private var names: [String] {
         let people = accounts.flatMap { [$0.identity, $0.organization, $0.identity?.split(separator: "@").first.map(String.init)] }.compactMap(\.self)
         let projects = Set(rows.compactMap(\.project)).flatMap { [$0, ($0 as NSString).lastPathComponent] }
-        return privateNames + people + projects + Set(rows.map(\.session)) + [NSUserName(), NSFullUserName()]
+        let custom: [String] = customProviders.flatMap { item -> [String] in
+            [item.provider.name, item.provider.baseURL, item.provider.host ?? "", item.provider.userID]
+        }
+        return privateNames + custom + people + projects + Set(rows.map(\.session)) + [NSUserName(), NSFullUserName()]
     }
 
     static func stamp(_ date: Date?) -> String { date?.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).appending("Z") ?? "never" }

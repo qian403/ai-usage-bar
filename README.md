@@ -57,7 +57,7 @@ Everything is computed on your Mac. There is no server, no account and no teleme
 
 **What stays local.** The cache in `~/Library/Application Support/AIUsageBar` holds token counts, costs, session IDs, project paths and account emails. It never holds conversation content or credentials.
 
-**Credentials** are read only to ask each provider for your quota. They are kept in memory, sent only to the provider that issued them, and never written or refreshed. If a sign-in has expired, sign in again in the original tool. Keychain items are read only after you click **Allow access**, and macOS asks you to confirm.
+**Credentials** of other tools are read only to ask each provider for your quota. They are kept in memory, sent only to the provider that issued them, and never written or refreshed. If a sign-in has expired, sign in again in the original tool. Keychain items are read only after you click **Allow access**, and macOS asks you to confirm.
 
 **Quota requests.** Each account is checked at most every 10 minutes, or every 5 while usage is rising. In the background only Claude and Codex are checked, unless sign-in notifications are on; opening the panel checks every account.
 
@@ -73,6 +73,8 @@ Everything is computed on your Mac. There is no server, no account and no teleme
 | Antigravity | None | Runs the official `agy usage --json` | [Yes](https://antigravity.google/docs/cli/commands/usage/) |
 
 Undocumented endpoints can stop working at any time. When one does, that account shows the reason and everything else keeps working.
+
+**Custom providers.** Add any OpenAI-compatible provider in Settings to see its balance next to your other accounts. OpenRouter, DeepSeek, Moonshot / Kimi, SiliconFlow and one-api / new-api relays are built in; for others, enter an endpoint path and the JSON fields to read. The API key is stored only in your Mac's Keychain, under `tw.chien.ai-usage-bar.custom-provider`, and removed when you delete the provider. It is sent only to the host it was saved for, over HTTPS (plain HTTP is allowed for localhost only), and redirects are never followed. Balances are checked only while the account quota page is open, at most every 10 minutes.
 
 **Other requests.** Except for `git fetch`, these are plain GETs with no credentials, cookies, account or usage data:
 

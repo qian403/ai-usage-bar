@@ -13,6 +13,7 @@ struct AccountsPage: View {
                     ServiceStatusSection(now: context.date)
                         .padding(14).frame(maxWidth: .infinity, alignment: .leading).background(.quinary, in: .rect(cornerRadius: 10))
                     ForEach(accounts.filter { !$0.isUnused }) { AccountCard(account: $0, title: model.title(of: $0), now: context.date) }
+                    ForEach(model.customProviders) { BalanceCard(provider: $0, now: context.date) }
                     let unused = accounts.filter(\.isUnused)
                     if !unused.isEmpty {
                         DisclosureGroup(loc("Unused (%@)", "\(unused.count)")) {
@@ -24,17 +25,22 @@ struct AccountsPage: View {
                 .padding(20)
             }
         }
-        .overlay { if model.accounts.isEmpty { if model.isLoadingAccounts { ProgressView() } else { Text(loc("No signed-in accounts found")).foregroundStyle(.secondary) } } }
+        .overlay { if model.accounts.isEmpty, model.customProviders.isEmpty { if model.isLoadingAccounts { ProgressView() } else { Text(loc("No signed-in accounts found")).foregroundStyle(.secondary) } } }
         .toolbar {
             ToolbarItem {
-                Button(loc("Refresh"), systemImage: "arrow.clockwise") { Task { await model.refreshAccounts(.all, manual: true) } }
+                Button(loc("Refresh"), systemImage: "arrow.clockwise") {
+                    Task { await model.refreshAccounts(.all, manual: true) }
+                    Task { await model.refreshBalances(manual: true) }
+                }
                     .disabled(model.isLoadingAccounts).help(loc("Refresh"))
             }
         }
-        // 只在分頁開著時更新，離開就停。
-        .task {
+        // 只在分頁開著時更新，離開就停。改了自訂服務商就重來。
+        .task(id: model.customProviders) {
             while !Task.isCancelled {
+                async let balances: Void = model.refreshBalances()
                 await model.refreshAccounts(.all)
+                await balances
                 try? await Task.sleep(for: .seconds(600), tolerance: .seconds(30))
             }
         }

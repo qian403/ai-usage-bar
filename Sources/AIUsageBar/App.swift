@@ -71,6 +71,9 @@ final class UsageModel {
     private(set) var snapshot = Snapshot()
     private(set) var quotas: [ToolQuota] = []
     private(set) var accounts: [Account] = []
+    private(set) var customProviders = [CustomProvider](from: .standard) { didSet { customProviders.save(to: .standard) } }
+    /// 自訂服務商的餘額，以 `CustomProvider.id` 為鍵。
+    private(set) var balances: [UUID: BalanceReading] = [:]
     /// 正在發生的服務事件，平常是空的。
     private(set) var serviceEvents: [ServiceEvent] = []
     /// 有在監測的每一家。
@@ -138,6 +141,7 @@ final class UsageModel {
     @ObservationIgnored private var updateCheckedAt = Date.distantPast
     @ObservationIgnored private let store: UsageStore
     @ObservationIgnored private let accountStore = AccountStore()
+    @ObservationIgnored private let balanceStore = BalanceStore()
     @ObservationIgnored private let serviceStore = ServiceStatusStore()
     @ObservationIgnored private var watcher: Watcher?
     @ObservationIgnored private var localQuotas = LocalQuotas()
@@ -287,6 +291,37 @@ final class UsageModel {
         UserDefaults.standard.set(accountNames, forKey: "accountNames")
     }
 
+    // MARK: 自訂服務商
+
+    /// 只有帳號額度頁會顯示，所以只在那一頁開著時呼叫。
+    func refreshBalances(manual: Bool = false) async { show(await balanceStore.refresh(customProviders, manual: manual)) }
+    func authorize(_ provider: CustomProvider) async { show(await balanceStore.authorize(provider)) }
+    func test(_ provider: CustomProvider, key: String) async -> Result<(format: CustomProvider.Format, balances: [Balance]), BalanceFailure> {
+        await balanceStore.test(provider, key: key)
+    }
+
+    private func show(_ readings: [UUID: BalanceReading]) {
+        let new = readings.filter { id, _ in customProviders.contains { $0.id == id } }
+        for (id, reading) in new where reading.failure != balances[id]?.failure {
+            if let failure = reading.failure { errors.add(failure.code, from: "custom provider") }
+        }
+        if new != balances { balances = new }
+    }
+
+    /// 新增或修改。`key` 空白表示沿用存著的。
+    func save(_ provider: CustomProvider, key: String) async -> BalanceFailure? {
+        if let failure = await balanceStore.save(provider, key: key) { return failure }
+        balances[provider.id] = nil
+        if let index = customProviders.firstIndex(where: { $0.id == provider.id }) { customProviders[index] = provider } else { customProviders.append(provider) }
+        return nil
+    }
+    func delete(_ provider: CustomProvider) async -> BalanceFailure? {
+        if let failure = await balanceStore.delete(provider.id) { return failure }
+        customProviders.removeAll { $0.id == provider.id }
+        balances[provider.id] = nil
+        return nil
+    }
+
     /// 正在使用的 Claude 帳號：最近一次回應用的那個，沒有紀錄時用預設登入。
     var activeClaude: Account? {
         accounts.first { $0.id == snapshot.activeClaudeAccount } ?? accounts.first { $0.provider == .claude && $0.origins.contains("Claude Code") }
@@ -344,6 +379,7 @@ final class UsageModel {
         report.language = language ?? "system"
         (report.updatedAt, report.rows, report.accounts, report.serviceReports, report.errors) = (updatedAt, snapshot.rows, accounts, serviceReports, errors.entries)
         (report.services, report.serviceSettings) = (usedServices, serviceSettings)
+        report.customProviders = customProviders.map { ($0, balances[$0.id]) }
         report.privateNames = Array(accountNames.values)
         report.settings = [("launch at login", launchesAtLogin), ("hide personal info", isPrivate), ("quota notifications", isNotifying), ("sign-in notifications", isNotifyingLogins),
                            ("spending notifications", isWatchingSpikes), ("weekly digest", WeeklyDigestNotifier.shared.isOn), ("keyboard shortcut", hasShortcut), ("updates from source", source != nil)]

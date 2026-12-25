@@ -199,7 +199,7 @@ struct KeychainLogin: Sendable, Hashable {
     var isPrimary: Bool { service == "Claude Code-credentials" }
 
     /// 逐一讀取，因為「可否跳視窗」是整個程式共用的設定。
-    private static let queue = DispatchQueue(label: "keychain", qos: .userInitiated)
+    static let queue = DispatchQueue(label: "keychain", qos: .userInitiated)
 
     enum Outcome: Sendable { case login(Login), denied(OSStatus), unusable }
 

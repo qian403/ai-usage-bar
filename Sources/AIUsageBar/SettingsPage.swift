@@ -43,6 +43,7 @@ struct SettingsPage: View {
                     .toggleStyle(.checkbox).labeledContentStyle(.automatic)
                 }
             }
+            CustomProviderSection()
             Section {
                 Toggle(loc("Keyboard shortcut"), isOn: $model.hasShortcut)
                 if model.hasShortcut {

@@ -118,16 +118,36 @@ token 單位（K/M/B）與時長（5h、2h 13m）在每種語言都一樣，時�
 
 ## 隱私與憑證
 
-- 憑證只讀不寫，不刷新 token。過期就顯示「需要重新登入」，請回原工具登入。
+- 其他工具的憑證只讀不寫，不刷新 token。過期就顯示「需要重新登入」，請回原工具登入。
 - 憑證只存在記憶體，只送到發行它的供應商。網址寫死在程式裡，不跟隨重新導向。
 - Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；其他工具建立的項目可能連續問兩次，每一次都要選「永遠允許」，沒有完全生效時會顯示「只允許了這一次」。授權綁在簽章上，`scripts/build.sh` 會自動用鑰匙圈裡的 Apple Development 憑證，重新 build 後授權仍然有效。沒有憑證時改用 ad hoc 簽章，每次 build 都要再允許一次。用 `SIGN_IDENTITY` 可以指定別的憑證。
 - 同一帳號最多每 10 分鐘查一次，用量正在上升時 5 分鐘，失敗會退避到最長 1 小時。
 - 打開面板會查詢全部帳號；背景只查 Claude 與 Codex，開了登入通知才每小時多查一次其他家。
 - 快取在 `~/Library/Application Support/AIUsageBar`，不含對話內容或憑證。刪除 `usage.json` 會重建；刪除 `claude` 會失去已被清除的 session 用量。
 
+### 自訂服務商
+
+在設定的「自訂服務商」加入相容 OpenAI 格式的服務商，餘額顯示在帳號額度頁。
+
+- API key 只存在這台 Mac 的 Keychain，項目名稱是 `tw.chien.ai-usage-bar.custom-provider`。刪除服務商會一併刪掉。名稱、網址與格式存在 app 的偏好設定。
+- key 只送到它儲存時的那個主機。換了主機要重新輸入，即使偏好設定被其他程式改掉也一樣。一律 https，只有 `localhost`、`127.0.0.1` 與 `::1` 可以用 http，而且不經過代理伺服器。不跟隨任何重新導向。
+- 錯誤只顯示種類，不顯示伺服器的訊息。診斷資訊只有格式與狀態，沒有名稱與網址。
+- 只在帳號額度頁開著時查詢，最多每 10 分鐘一次，失敗會退避到最長 1 小時。
+- 自動偵測先看主機名稱，看不出來就在同一個主機上逐一試下面的端點。
+
+| 格式 | 端點 | 依據 |
+|---|---|---|
+| OpenRouter | `/api/v1/credits`，不能查帳戶時改用 `/api/v1/key` | [credits](https://openrouter.ai/docs/api/api-reference/credits/get-credits)、[key](https://openrouter.ai/docs/api/reference/limits) |
+| DeepSeek | `/user/balance` | [官方文件](https://api-docs.deepseek.com/api/get-user-balance) |
+| Moonshot / Kimi | `/v1/users/me/balance` | [國際站](https://platform.kimi.ai/docs/api/balance)、[中國站](https://platform.kimi.com/docs/api/balance) |
+| SiliconFlow | `/v1/user/info` | [官方文件](https://docs.siliconflow.com/en/api-reference/userinfo/get-user-info)，沒有寫幣別，所以不標 |
+| one-api / new-api | `/v1/dashboard/billing/subscription` 與 `usage` | 沒有文件，依據 [one-api](https://github.com/songquanpeng/one-api/blob/main/controller/billing.go) 與 [new-api](https://github.com/QuantumNous/new-api/blob/main/controller/billing.go) 的原始碼 |
+| one-api / new-api（帳號） | `/api/user/self`，要用系統存取權杖，不是 `sk-` 開頭的 key | [new-api 文件](https://doc.newapi.pro/api/fei-user/) |
+| 自訂 | 自己填，欄位路徑例如 `data.items.0.balance` | |
+
 ## 對外連線
 
-除了上面各帳號的額度端點，只有這些。除了 `git fetch`，都是不帶憑證、Cookie、帳號或用量資料的 GET。狀態頁不跟隨重新導向。
+除了上面各帳號的額度端點與自訂服務商，只有這些。除了 `git fetch`，都是不帶憑證、Cookie、帳號或用量資料的 GET。狀態頁不跟隨重新導向。
 
 - [LiteLLM 公開價格表](https://github.com/BerriAI/litellm)：遇到沒有價格的模型才下載，每天最多一次。ccusage 一律以離線模式執行並關閉遙測。
 - 官方狀態頁：只查設定裡「服務狀態」勾選的，沒有改過的服務預設只勾這台 Mac 用得到的（最近 30 天有用量，或有還能用的登入）；關閉「服務狀態」就完全不連線。Cursor 與 Grok 共用同一頁，勾其中一個就會讀。每 10 分鐘最多一次，失敗會退避到最長 1 小時。帳號額度頁最上面固定顯示摘要，總覽可以加入「服務狀態」卡片；選單列面板只在有事件時顯示。讀取失敗或尚未檢查的服務另外計算，不算正常。
