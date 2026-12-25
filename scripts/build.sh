@@ -18,6 +18,13 @@ if [ ! -x "$vendor/package/bin/ccusage" ]; then
   tar -xzf "$vendor/package.tgz" -C "$vendor"
 fi
 
+# Keychain 的授權綁在簽章上。用憑證簽章，重新 build 後授權仍然有效；ad hoc 簽章每次都會變。
+identity=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | sed -n 's/.*"\(Apple Development: .*\)"/\1/p' | head -1)}
+if [ -z "$identity" ]; then
+  identity=-
+  echo "找不到 Apple Development 憑證，改用 ad hoc 簽章，重新 build 後要再授權一次 Keychain" >&2
+fi
+
 swift build -c release
 # 在暫存目錄組裝與簽章：Documents 若由 iCloud 管理，會加上讓 codesign 失敗的延伸屬性。
 stage=$(mktemp -d)
@@ -28,8 +35,8 @@ cp .build/release/AIUsageBar "$app/Contents/MacOS/"
 cp "$vendor/package/bin/ccusage" .build/release/aiusage "$app/Contents/Helpers/"
 cp "$vendor/package/LICENSE" "$app/Contents/Resources/ccusage-LICENSE.txt"
 cp Resources/Info.plist "$app/Contents/"
-codesign --force --sign "${SIGN_IDENTITY:--}" "$app/Contents/Helpers/"*
-codesign --force --sign "${SIGN_IDENTITY:--}" "$app"
+codesign --force --sign "$identity" "$app/Contents/Helpers/"*
+codesign --force --sign "$identity" "$app"
 mkdir -p build
 rm -rf "build/AI Usage Bar.app"
 mv "$app" build/

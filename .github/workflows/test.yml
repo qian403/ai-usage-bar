@@ -1,0 +1,27 @@
+name: 測試
+# macOS runner 每分鐘 US$0.062，所以只在推到 main 而且程式有改時才跑。
+on:
+  push:
+    branches: [main]
+    paths: ["Sources/**", "Tests/**", "Package.swift", ".github/workflows/test.yml"]
+  workflow_dispatch:
+concurrency:
+  group: test
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    # UsageCore 用到 Security、CoreServices 與 SwiftUI，不能在 Linux 上編譯。
+    runs-on: xcode-27
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: .build
+          key: build-${{ runner.os }}-xcode27.3-${{ hashFiles('Package.swift') }}-${{ github.sha }}
+          restore-keys: build-${{ runner.os }}-xcode27.3-${{ hashFiles('Package.swift') }}-
+      - run: swift test
