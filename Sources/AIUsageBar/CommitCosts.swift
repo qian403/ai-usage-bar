@@ -63,6 +63,7 @@ struct CommitCostView: View {
 struct CommitCostCard: View {
     @Environment(UsageModel.self) private var model
     var span: DateSpan = .d30
+    var tool: String?
     var limit = 5
     @State private var costs: CommitCosts?
 
@@ -72,7 +73,7 @@ struct CommitCostCard: View {
             HStack {
                 Text("每次 commit").font(.headline)
                 Spacer()
-                Text(span.label).foregroundStyle(.secondary)
+                Text([span.label, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")).foregroundStyle(.secondary)
             }
             HStack(alignment: .firstTextBaseline) {
                 Text(costs?.average?.money ?? "—").font(.system(size: 28, weight: .semibold))
@@ -91,6 +92,6 @@ struct CommitCostCard: View {
         }
         .monospacedDigit()
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CommitCostLoader(from: bounds.from, through: bounds.through, tool: nil, costs: $costs))
+        .modifier(CommitCostLoader(from: bounds.from, through: bounds.through, tool: tool, costs: $costs))
     }
 }

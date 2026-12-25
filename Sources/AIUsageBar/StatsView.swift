@@ -3,11 +3,11 @@ import SwiftUI
 import UsageCore
 
 enum Page: String, CaseIterable, Identifiable {
-    case usage = "用量", models = "模型", projects = "專案", efficiency = "效率", sessions = "工作階段", blocks = "5h 區間", accounts = "帳號額度", sources = "資料來源"
+    case overview = "總覽", usage = "用量", heatmap = "熱力圖", models = "模型", projects = "專案", efficiency = "效率", sessions = "工作階段", blocks = "5h 區間", accounts = "帳號額度", sources = "資料來源"
     var id: String { rawValue }
     var icon: String {
         switch self {
-        case .usage: "chart.bar"; case .models: "cpu"; case .projects: "folder"; case .efficiency: "speedometer"
+        case .overview: "square.grid.2x2"; case .usage: "chart.bar"; case .heatmap: "square.grid.4x3.fill"; case .models: "cpu"; case .projects: "folder"; case .efficiency: "speedometer"
         case .sessions: "bubble.left.and.bubble.right"; case .blocks: "clock"; case .accounts: "person.crop.circle"; case .sources: "externaldrive"
         }
     }
@@ -18,7 +18,7 @@ private let pickerSpans: [DateSpan] = [.d3, .d7, .d30, .d90, .all]
 
 struct StatsView: View {
     @Environment(UsageModel.self) private var model
-    @State private var page: Page = .usage
+    @State private var page: Page = .overview
     @State private var tool: String?
     @State private var span: DateSpan? = .d30
     @State private var from = Calendar.current.date(byAdding: .day, value: -29, to: .now)!
@@ -60,16 +60,13 @@ struct StatsView: View {
         [span?.label ?? dates, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")
     }
 
-    private func hidingNames(_ projects: [Summary]) -> [Summary] {
-        guard model.isPrivate else { return projects }
-        return projects.enumerated().map { index, item in var item = item; item.label = "專案 \(index + 1)"; return item }
-    }
-
     @ViewBuilder private var content: some View {
         switch page {
-        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope, tool: tool, bounds: bounds)
+        case .overview: OverviewPage()
+        case .heatmap: HeatmapPage(tool: tool, bounds: bounds, scope: scope)
+        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope)
         case .models: BreakdownPage(items: rows.byModel(), title: "模型")
-        case .projects: BreakdownPage(items: hidingNames(rows.byProject()), title: "專案")
+        case .projects: BreakdownPage(items: model.hidingNames(rows.byProject()), title: "專案")
         case .efficiency: EfficiencyPage(from: bounds.0, through: bounds.1, tool: tool)
         case .sessions: SummaryTable(items: rows.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: "工作階段", isSession: true)
         case .blocks: BlocksPage(blocks: model.snapshot.blocks.filter {
@@ -96,7 +93,7 @@ struct StatsView: View {
     }
 
     @ToolbarContentBuilder private var filters: some ToolbarContent {
-        if page != .sources && page != .accounts {
+        if page != .sources && page != .accounts && page != .overview {
             ToolbarItemGroup {
                 if page != .blocks {
                     Picker("工具", selection: $tool) {
@@ -130,16 +127,10 @@ struct StatsView: View {
 // MARK: 用量
 
 private struct UsagePage: View {
-    enum Metric: String, CaseIterable { case cost = "估算費用", tokens = "Tokens" }
     let rows: [UsageRow]
     let lifetime: [UsageRow]
     let scope: String
-    let tool: String?
-    let bounds: (String, String)
-    @Environment(UsageModel.self) private var model
     @State private var period: Period = .day
-    @State private var showsHours = false
-    @State private var account: String?
     @State private var metric: Metric = .cost
     @State private var hovered: Date?
 
@@ -166,52 +157,17 @@ private struct UsagePage: View {
             }
             Divider()
             HStack {
-                if showsHours { accountPicker }
-                else {
-                    Picker("指標", selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.rawValue) } }
-                        .pickerStyle(.segmented).labelsHidden().fixedSize()
-                }
+                Picker("指標", selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
                 Spacer()
-                Picker("期間", selection: Binding(get: { showsHours ? nil : period }, set: { new in
-                    showsHours = new == nil
-                    if let new { period = new }
-                })) {
-                    Text("日").tag(Period?.some(.day)); Text("週").tag(Period?.some(.week)); Text("月").tag(Period?.some(.month))
-                    Text("時段").tag(Period?.none)
+                Picker("期間", selection: $period) {
+                    Text("日").tag(Period.day); Text("週").tag(Period.week); Text("月").tag(Period.month)
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
             }
-            if showsHours { heatmap }
-            else {
-                chart(table).frame(minHeight: 190, maxHeight: 230)
-                SummaryTable(items: table, title: "日期", order: [KeyPathComparator(\.id, order: .reverse)])
-            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: false, vertical: true)
+            chart(table).frame(minHeight: 190, maxHeight: 230)
+            SummaryTable(items: table, title: "日期", order: [KeyPathComparator(\.id, order: .reverse)])
         }
         .padding([.horizontal, .top], 20)
-    }
-
-    /// 只有 Claude 分得出帳號，而且要有兩個以上才需要選。
-    @ViewBuilder private var accountPicker: some View {
-        let ids = Set(model.hours.compactMap(\.account)).sorted()
-        if ids.count > 1, tool == nil || tool == "claude" {
-            Picker("帳號", selection: $account) {
-                Text("全部帳號").tag(String?.none)
-                Divider()
-                ForEach(ids, id: \.self) { Text(model.accountTitle($0)).tag(Optional($0)) }
-            }
-            .labelsHidden().fixedSize()
-        }
-    }
-
-    private var heatmap: some View {
-        Group {
-            if model.hours.isEmpty { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else {
-                Heatmap(grid: model.hours.heatmap(tool: tool, account: tool == nil || tool == "claude" ? account : nil, from: bounds.0, through: bounds.1))
-                Spacer(minLength: 0)
-            }
-        }
-        .task { await model.loadHours() }
     }
 
     private func figure(_ label: String, _ total: Summary, size: CGFloat, alignment: HorizontalAlignment = .leading) -> some View {
@@ -247,7 +203,7 @@ private struct UsagePage: View {
         let selected = hovered.flatMap { date in table.first { $0.id == period.start(of: Day.key(date)) } }
         return Chart {
             ForEach(bars) {
-                BarMark(x: .value("日期", $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.rawValue, $0.value), width: .ratio(0.7))
+                BarMark(x: .value("日期", $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.label, $0.value), width: .ratio(0.7))
                     .foregroundStyle(by: .value("分類", $0.series))
                     .opacity(selected == nil || Day.key($0.date) == selected?.id ? 1 : 0.4)
             }

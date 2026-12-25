@@ -77,6 +77,7 @@ struct CacheRateView: View {
 /// 總覽卡片：整體與各工具的快取命中率。
 struct CacheRateCard: View {
     var span: DateSpan = .d30
+    var tool: String?
     var limit = 5
     @State private var rates: CacheRates?
 
@@ -86,12 +87,12 @@ struct CacheRateCard: View {
             HStack {
                 Text("快取命中率").font(.headline)
                 Spacer()
-                Text(span.label).foregroundStyle(.secondary)
+                Text([span.label, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")).foregroundStyle(.secondary)
             }
             Text(rates?.overall.cacheText ?? "—").font(.system(size: 28, weight: .semibold)).monospacedDigit()
             ToolRates(tools: Array(rates?.tools.prefix(limit) ?? []))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(CacheRateLoader(from: bounds.from, through: bounds.through, tool: nil, rates: $rates))
+        .modifier(CacheRateLoader(from: bounds.from, through: bounds.through, tool: tool, rates: $rates))
     }
 }

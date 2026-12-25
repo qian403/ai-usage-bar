@@ -193,6 +193,13 @@ final class UsageModel {
         return isPrivate ? "Claude" : id.split(separator: "|").dropFirst().first.map(String.init) ?? "Claude"
     }
 
+    func hidingNames(_ projects: [Summary]) -> [Summary] {
+        guard isPrivate else { return projects }
+        return projects.enumerated().map { index, item in var item = item; item.label = "專案 \(index + 1)"; return item }
+    }
+    /// 每小時紀錄裡出現過的帳號。
+    var usageAccounts: [String] { Set(hours.compactMap(\.account)).sorted() }
+
     func rename(_ account: Account, to name: String) {
         accountNames[account.id] = name.trimmingCharacters(in: .whitespaces).isEmpty ? nil : name.trimmingCharacters(in: .whitespaces)
         UserDefaults.standard.set(accountNames, forKey: "accountNames")

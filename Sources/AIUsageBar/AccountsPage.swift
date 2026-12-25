@@ -161,7 +161,7 @@ private struct AccountCard: View {
 }
 
 /// 本月的 API 等值費用對月費。「≈」表示估算。
-private struct WorthLine: View {
+struct WorthLine: View {
     let worth: Worth
     var body: some View {
         HStack(spacing: 6) {

@@ -163,6 +163,7 @@ public actor UsageStore {
     public func hours(partial: @Sendable ([HourBucket]) -> Void = { _ in }) async throws -> [HourBucket] {
         let file = directory.appending(path: "hours.json"), now = Int(Date().timeIntervalSince1970 / 3600)
         let saved = (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode(Hours.self, from: $0) }
+        if let saved { partial(saved.buckets) }
         // 多往前讀一天，結果才不受各時區起點不同的影響。
         let start = saved.map { $0.through - 24 } ?? 0
         let since = saved == nil ? nil : Day.key(Date(timeIntervalSince1970: Double(start - 48) * 3600), TimeZone(identifier: "UTC")!)

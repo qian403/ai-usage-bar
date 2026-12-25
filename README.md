@@ -1,6 +1,6 @@
 # AI Usage Bar
 
-macOS 選單列的 AI 工具用量儀表板。選單列顯示正在使用的 Claude 帳號 5h 額度已用百分比，點開看今天與全部時間的用量，統計視窗看全部時間總計、歷史、模型、專案與工作階段。
+macOS 選單列的 AI 工具用量儀表板。選單列顯示正在使用的 Claude 帳號 5h 額度已用百分比，點開看今天與全部時間的用量。統計視窗的「總覽」由可以自己增減、排序與調整大小的卡片組成，其他頁面看各項明細。
 
 ## 建置與啟動
 
@@ -12,7 +12,7 @@ scripts/install.sh
 
 會建置、結束執行中的舊版、安裝到 `/Applications` 並啟動；更新時再執行一次。只想建置就用 `scripts/build.sh`，結果在 `build/`。「登入時啟動」只有安裝到 `/Applications` 後才能開。
 
-第一次啟動會讀完所有歷史紀錄，約需一到兩分鐘，之後只讀新增的部分。選單列放不下時，macOS 會把圖示收進 `«`，按住 Command 可以把它拖到右邊；也可以再開一次 app，會直接打開統計視窗。
+第一次啟動會讀完所有歷史紀錄，約需一到兩分鐘；最近一週會先出現，其餘在背景補上，工具列的圓圈是進度。之後只讀新增的部分。選單列放不下時，macOS 會把圖示收進 `«`，按住 Command 可以把它拖到右邊；也可以再開一次 app，會直接打開統計視窗。
 
 測試：`swift test`。推到 main 而且程式有改時，GitHub Actions 也會跑一次。
 
@@ -32,6 +32,8 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 - `ClaudeArchive`：Claude Code 紀錄的精簡副本，只有用量欄位。Claude Code 會把同一則回應寫進多個 session 檔，直接用 ccusage 會重複計算；副本統一了 id 才交給 ccusage，所以有些日子會比 `ccusage daily` 低。副本也保留已被刪除的 session 的用量。
 - `ClaudeAttribution`：5 小時區間依帳號分開計算。設定資料夾分不出帳號（多個資料夾可能共用同一份紀錄），所以看每一則回應的證據：先看 magpie 閘道的請求紀錄（有安裝才讀），再看 Claude Code 自己寫的帳號 UUID；這台 Mac 只登入過一個帳號時歸給它；都沒有就標「無法歸屬」。
 - 每小時用量：用 24 個固定時區各跑一次 ccusage 日報，相減得到，去重規則因此和其他畫面相同。OpenCode 資料庫太大，直接查詢後按當天總量縮放。
+- 每日熱力圖：最近 53 週。選了帳號時只看 Claude，費用依該帳號當天的 token 比例分攤。顏色以第 95 百分位為最深，單一極端的日子才不會蓋過其他天。
+- 總覽版面：`OverviewLayout` 存在 app 的偏好設定，不認得的卡片會略過，其他照常。新增一種卡片：在 `CardKind` 加一個 case，再到 `OverviewCardView` 接上畫面。
 - 工作階段消耗異常：這個小時的費用超過最近 14 天同一工具「每個工作階段每小時」第 95 百分位的兩倍，而且至少 $1；樣本不到 50 筆不判斷。
 - 額度歷史：`quota-history.jsonl`，只在數值改變時寫入，保留 180 天、最多 5 萬筆。
 - 每次 commit 的費用：`RepoLocator` 把工作目錄對到 repo，子資料夾算上層的 repo，worktree 算主 repo；已刪除的 Orca、Codex、Cursor worktree 依路徑裡的 repo 名稱對應，同名的 repo 有兩個以上就不猜。對不到的用量另外列出，不算進平均。只算擁有者自己的 commit（所有分支，不含 merge，rebase 的複本只算一次），從該 repo 第一天有用量起算。只執行 `git log` 與讀取 `user.name`、`user.email`。
