@@ -428,6 +428,44 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
         #expect(attribution.owner(id: "m1", recorded: nil) == .account(own.key))
         #expect(attribution.owner(id: "m2", recorded: nil) == .account("claude|a@example.com|")) // 分不出哪個組織，不併進任何一個
     }
+    @Test func sameUserTwoOrganizations() {
+        let own = profile("Orca", "a@example.com", org: "o9", name: "Home", uuid: a)
+        let attribution = ClaudeAttribution(profiles: [work, own])
+        #expect(attribution.owner(id: "x", recorded: a + "/o9") == .account(own.key) && attribution.owner(id: "x", recorded: a + "/o1") == .account(work.key))
+        #expect(attribution.owner(id: "x", recorded: a) == .unknown && attribution.owner(id: "x", recorded: a + "/o5") == .unknown)
+    }
+    /// 紀錄的寫法取自 Claude Code 2.1.358 經過本機閘道的實際輸出。
+    @Test func otherGatewayKeepsTheLogin() {
+        func route(_ provider: String, _ credential: String) -> String { "{\"type\":\"api-request-route\",\"provider\":\"\(provider)\",\"credential\":\"\(credential)\"}\n" }
+        func owners(_ text: String) -> [String?] {
+            var owner: String?
+            return ClaudeArchive.slim(Data(text.utf8), owner: &owner).split(separator: UInt8(ascii: "\n")).map { (try? JSONSerialization.jsonObject(with: $0) as? [String: Any])?["account"] as? String }
+        }
+        let owner = "{\"type\":\"session-owner\",\"accountUuid\":\"\(a)\",\"organizationUuid\":\"o1\"}\n"
+        #expect(owners(owner + route("customEndpoint", "login") + reply("m1", "01:00") + route("customEndpoint", "token") + reply("m2", "02:00")
+                       + route("customEndpoint", "login") + reply("m3", "03:00") + owner + reply("m4", "04:00")) == [a + "/o1", "gateway", nil, a + "/o1"])
+    }
+    /// 沒有 magpie 時，兩個帳號各用自己的設定資料夾；第三個資料夾的 projects 連到第一個。
+    @Test func separateFoldersWithoutGateway() async throws {
+        let base = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString), manager = FileManager.default
+        defer { try? manager.removeItem(at: base) }
+        for (folder, text) in [("one", login(a) + reply("m1", "01:00")), ("two", login(b) + reply("m2", "02:00") + reply("m3", "03:00"))] {
+            let file = base.appending(path: "\(folder)/projects/-p/s.jsonl") // 刻意同名，進度不能互相覆蓋
+            try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: file, atomically: true, encoding: .utf8)
+        }
+        try manager.createDirectory(at: base.appending(path: "three"), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: base.appending(path: "three/projects"), withDestinationURL: base.appending(path: "one/projects"))
+        let archive = ClaudeArchive(sources: [base.appending(path: "one/projects").path], extra: ["two/projects", "three/projects"].map { base.appending(path: $0).path }, directory: base)
+        #expect(archive.sources.count == 2)
+        try archive.update()
+        try archive.update()
+        var log = RouteLog(directory: base, source: base.appending(path: "no-magpie").path)
+        let routed = try await log.update()
+        let parts = try ClaudeSplit.write(from: archive.projects, to: base.appending(path: "split"), since: nil, attribution: ClaudeAttribution(profiles: [work, home], routed: routed))
+        let lines = try parts.reduce(into: [:]) { $0[$1.account ?? "?"] = try String(contentsOf: $1.root.appending(path: "projects/-p/s.jsonl"), encoding: .utf8).split(separator: "\n").count }
+        #expect(routed.isEmpty && lines == [work.key: 1, home.key: 2])
+    }
     @Test func gatewayLog() {
         let log = """
         {"agent":"claude","provider":"claude","providerAccount":"a@example.com · Acme","response_id":"m1"}

@@ -26,8 +26,8 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 
 `--others` 給 Claude Code 的 statusline 用：目前帳號的額度 Claude Code 自己會提供，這裡只補上其他帳號，包含 Codex 等其他家；沒有其他帳號時不輸出。「目前帳號」是呼叫它的那個工作階段所用的帳號，依繼承到的環境變數判斷，不讀 stdin：
 
-1. `ANTHROPIC_BASE_URL` 指向閘道時，帳號由閘道決定，用 `CLAUDE_CODE_SESSION_ID` 查 magpie 的紀錄。閘道把請求轉給別家時，全部列出。
-2. 沒有經過閘道時，看 `CLAUDE_CONFIG_DIR` 裡的 `.claude.json`；沒有設定就看 `~/.claude.json`。
+1. `ANTHROPIC_BASE_URL` 指向閘道，而且 magpie 有這個工作階段（`CLAUDE_CODE_SESSION_ID`）的紀錄時，以它為準，因為實際帳號由 magpie 決定。它把請求轉給別家時，全部列出。
+2. 沒有安裝 magpie、用的是其他閘道，或沒有經過閘道時，看 `CLAUDE_CONFIG_DIR` 裡的 `.claude.json`；沒有設定就看 `~/.claude.json`。
 3. 都判斷不出來時，略過 app 認定正在使用的帳號。
 
 ## 資料方案
@@ -36,7 +36,7 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 
 - `ToolAdapter`（`Sources/UsageCore/Adapters.swift`）：每個工具一個，說明資料位置、session 屬於哪個專案。ccusage 不支援的 VS Code Chat 在這裡自行解析。
 - `ClaudeArchive`：Claude Code 紀錄的精簡副本，只有用量欄位。Claude Code 會把同一則回應寫進多個 session 檔，直接用 ccusage 會重複計算；副本統一了 id 才交給 ccusage，所以有些日子會比 `ccusage daily` 低。副本也保留已被刪除的 session 的用量。
-- `ClaudeAttribution`：5 小時區間依帳號分開計算。設定資料夾分不出帳號（多個資料夾可能共用同一份紀錄），所以看每一則回應的證據：先看 magpie 閘道的請求紀錄（有安裝才讀），再看 Claude Code 自己寫的帳號 UUID；這台 Mac 只登入過一個帳號時歸給它；都沒有就標「無法歸屬」。
+- `ClaudeAttribution`：5 小時區間依帳號分開計算。設定資料夾分不出帳號（多個資料夾可能共用同一份紀錄），所以看每一則回應的證據：先看 magpie 閘道的請求紀錄（有安裝才讀），再看 Claude Code 自己寫的帳號與組織 UUID，經過其他閘道但沿用 Claude 登入的也算；這台 Mac 只登入過一個帳號時歸給它；都沒有就標「無法歸屬」。
 - 每小時用量：用 24 個固定時區各跑一次 ccusage 日報，相減得到，去重規則因此和其他畫面相同。OpenCode 資料庫太大，直接查詢後按當天總量縮放。
 - 每日熱力圖：最近 53 週。選了帳號時只看 Claude，費用依該帳號當天的 token 比例分攤。顏色以第 95 百分位為最深，單一極端的日子才不會蓋過其他天。
 - 總覽版面：`OverviewLayout` 存在 app 的偏好設定，不認得的卡片會略過，其他照常。新增一種卡片：在 `CardKind` 加一個 case，再到 `OverviewCardView` 接上畫面。
@@ -75,7 +75,7 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 
 未公開的端點隨時可能失效，失效時該帳號會顯示原因，其他部分照常運作。
 
-帳號以「email 加組織」辨識：同一個人在同一組織的登入會合併成一列，只查一次；同一個 email 的團隊與個人方案額度不同，會分開列並加上組織名稱。Claude 的 email 來自各設定資料夾的 `.claude.json`。對不到設定資料夾、又超過 30 天沒更新的登入收在「已不使用」。
+帳號以「email 加組織」辨識：同一個人在同一組織的登入會合併成一列，只查一次；同一個 email 的團隊與個人方案額度不同，會分開列並加上組織名稱。Claude 的 email 來自各設定資料夾的 `.claude.json`：`~/.claude`、`~/.config/claude`、`~/.claude-work` 這類放在家目錄且以 `.claude` 開頭的資料夾，以及有安裝時的 Orca 與 magpie。對不到設定資料夾、又超過 30 天沒更新的登入收在「已不使用」。
 
 端點與欄位參考 [CodexBar](https://github.com/steipete/CodexBar)（MIT，Copyright (c) 2026 Peter Steinberger），程式是另外寫的。帳號辨識規則參考 [claude-swap](https://github.com/realiti4/claude-swap)（MIT）與 [ClaudeBar](https://github.com/tddworks/ClaudeBar)（Apache-2.0）的做法；額度通知、用量上升時加快更新、用完時間預測參考 ClaudeBar，重開 app 顯示視窗參考 [Claude-Usage-Tracker](https://github.com/hamed-elfayome/Claude-Usage-Tracker)（MIT），隱藏個人資訊參考 CodexBar。都只參考做法，沒有使用它們的程式碼。
 

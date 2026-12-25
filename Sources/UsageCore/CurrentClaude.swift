@@ -5,11 +5,11 @@ import Foundation
 enum CurrentClaude {
     static func owner(environment: [String: String], home: String = NSHomeDirectory()) -> ClaudeAttribution.Owner {
         func value(_ name: String) -> String? { environment[name].flatMap { $0.isEmpty ? nil : $0 } }
-        // 經過閘道時，帳號由閘道決定，和設定資料夾登入的帳號無關。
-        if let base = value("ANTHROPIC_BASE_URL"), URL(string: base)?.host() != "api.anthropic.com" {
-            guard let session = value("CLAUDE_CODE_SESSION_ID"),
-                  let data = try? Data(contentsOf: URL(filePath: home + "/.config/magpie/affinity.json")),
-                  let who = route(data, session: session) else { return .unknown }
+        // 經過 magpie 時，帳號由它決定，和設定資料夾登入的帳號無關。沒裝 magpie 或是別的閘道就查不到，照常看設定資料夾。
+        if let base = value("ANTHROPIC_BASE_URL"), URL(string: base)?.host() != "api.anthropic.com",
+           let session = value("CLAUDE_CODE_SESSION_ID"),
+           let data = try? Data(contentsOf: URL(filePath: home + "/.config/magpie/affinity.json")),
+           let who = route(data, session: session) {
             guard who.hasPrefix("claude@") else { return .notClaude }
             return ClaudeAttribution(profiles: Array(ClaudeProfile.all(home: home).values)).owner(route: String(who.dropFirst("claude@".count)))
         }

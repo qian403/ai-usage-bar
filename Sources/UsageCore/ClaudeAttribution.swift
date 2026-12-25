@@ -4,9 +4,9 @@ import Foundation
 ///
 /// 不能用設定資料夾判斷：多個資料夾的 `projects` 可能連到同一處，同一資料夾也可能換過帳號，
 /// 請求還可能經過本機閘道改用別的帳號。所以只看逐筆的證據，依序是：
-/// 1. 閘道（magpie）的請求紀錄，回應 id 完全對應。
-/// 2. Claude Code 寫在紀錄裡的 `session-owner` 帳號 UUID。
-/// 3. 這台 Mac 只登入過一個帳號，而且請求沒有經過閘道。
+/// 1. 閘道（magpie）的請求紀錄，回應 id 完全對應。沒有安裝就略過。
+/// 2. Claude Code 寫在紀錄裡的 `session-owner` 帳號與組織 UUID。
+/// 3. 這台 Mac 只登入過一個帳號，而且請求沒有用別的 token 經過閘道。
 /// 都沒有就是無法歸屬，不猜。
 struct ClaudeAttribution {
     enum Owner: Hashable {
@@ -28,7 +28,12 @@ struct ClaudeAttribution {
     func owner(id: String?, recorded: String?) -> Owner {
         if let id, let route = routed[id] { return route.isEmpty ? .notClaude : owner(route: route) }
         guard recorded != Self.gateway else { return .unknown }
-        if let recorded { return profiles.first { $0.accountID == recorded }.map { .account($0.key) } ?? .unknown }
+        if let recorded {
+            // 同一個人在不同組織的帳號 UUID 相同，額度卻是分開的；舊紀錄沒有組織，分不出來就不猜。
+            let parts = recorded.split(separator: "/").map(String.init)
+            let keys = Set(profiles.filter { $0.accountID == parts[0] && (parts.count < 2 || $0.organizationID == parts[1]) }.map(\.key))
+            return keys.count == 1 ? .account(keys.first!) : .unknown
+        }
         let known = Set(profiles.flatMap { [$0.accountID].compactMap(\.self) + $0.knownAccountIDs })
         return known.count == 1 ? profiles.first { $0.accountID == known.first }.map { .account($0.key) } ?? .unknown : .unknown
     }

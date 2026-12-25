@@ -72,7 +72,8 @@ struct Windsurf: ToolAdapter {
 }
 
 struct ClaudeCode: ToolAdapter {
-    let id = "claude", name = "Claude Code", homes = ["~/.claude/projects"], watched = ["~/.claude/projects", "~/.config/magpie/usage.jsonl"]
+    let id = "claude", name = "Claude Code", homes = ["~/.claude/projects", "~/.config/claude/projects"] + ClaudeProfile.customFolders().map { $0 + "/projects" }
+    var watched: [String] { homes + ["~/.config/magpie/usage.jsonl"] }
     static func projects(for sessions: Set<String>, in root: String) -> [String: String] {
         let manager = FileManager.default
         var result: [String: String] = [:]

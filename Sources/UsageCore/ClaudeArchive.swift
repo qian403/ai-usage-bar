@@ -6,14 +6,20 @@ import Foundation
 /// 2. Claude Code 與其他工具會刪除舊的或暫存的 session，副本能保留已發生的用量。
 /// 每個檔案只讀上次之後新增的部分。
 struct ClaudeArchive {
-    let sources: [URL]
+    /// 要讀的 `projects` 資料夾，與記錄讀取進度時的前綴。
+    let sources: [(folder: URL, prefix: String)]
     let root: URL
     var projects: URL { root.appending(path: "projects") }
     private var stateURL: URL { root.appending(path: "offsets.json") }
     private var ownersURL: URL { root.appending(path: "owners.json") }
 
-    init(sources: [String] = ["~/.claude/projects", "~/.config/claude/projects"], directory: URL) {
-        self.sources = sources.map { URL(filePath: expand($0)) }
+    init(sources: [String] = ["~/.claude/projects", "~/.config/claude/projects"], extra: [String] = ClaudeProfile.customFolders().map { $0 + "/projects" }, directory: URL) {
+        // 另外的資料夾常把 `projects` 連到同一處，只讀一次；各自獨立時進度分開記。
+        var seen: Set<String> = []
+        self.sources = (sources.map { (expand($0), "") } + extra.map { ($0, $0 + "/") }).compactMap { path, prefix in
+            let folder = URL(filePath: path).resolvingSymlinksInPath()
+            return seen.insert(folder.path).inserted ? (folder, prefix) : nil
+        }
         root = directory.appending(path: "claude")
     }
 
@@ -23,20 +29,20 @@ struct ClaudeArchive {
         var offsets = (try? JSONDecoder().decode([String: Int].self, from: Data(contentsOf: stateURL))) ?? [:]
         var owners = (try? JSONDecoder().decode([String: String].self, from: Data(contentsOf: ownersURL))) ?? [:]
         let before = offsets, ownersBefore = owners
-        for source in sources {
+        for (source, prefix) in sources {
             guard let paths = manager.enumerator(atPath: source.path) else { continue }
             for case let relative as String in paths where relative.hasSuffix(".jsonl") {
-                let file = source.appending(path: relative)
+                let file = source.appending(path: relative), key = prefix + relative
                 let size = (try? manager.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
                 // 檔案變小代表被改寫；重讀整份附加上去，重複的由 ccusage 去重。
-                let read = offsets[relative] ?? 0, start = read > size ? 0 : read
+                let read = offsets[key] ?? 0, start = read > size ? 0 : read
                 guard size > start, let handle = try? FileHandle(forReadingFrom: file) else { continue }
                 defer { try? handle.close() }
                 try handle.seek(toOffset: UInt64(start))
                 guard let data = try handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { continue }
-                let slim = Self.slim(data[...end], owner: &owners[relative])
+                let slim = Self.slim(data[...end], owner: &owners[key])
                 if !slim.isEmpty { try append(slim, to: projects.appending(path: relative)) }
-                offsets[relative] = start + data.distance(from: data.startIndex, to: end) + 1
+                offsets[key] = start + data.distance(from: data.startIndex, to: end) + 1
             }
         }
         if owners != ownersBefore { try JSONEncoder().encode(owners).write(to: ownersURL, options: .atomic) }
@@ -51,7 +57,7 @@ struct ClaudeArchive {
         try handle.write(contentsOf: data)
     }
 
-    /// `owner` 是目前這段紀錄的帳號 UUID，跨次讀取要接續。它寫在回應之前的 `session-owner` 裡。
+    /// `owner` 是目前這段紀錄的「帳號 UUID」或「帳號 UUID/組織 UUID」，跨次讀取要接續。它寫在回應之前的 `session-owner` 裡。
     static func slim(_ data: Data, owner: inout String?) -> Data {
         let marker = Data(#""usage""#.utf8), ownerMarker = Data(#""session-owner""#.utf8), routeMarker = Data(#""api-request-route""#.utf8)
         var output = Data()
@@ -60,9 +66,14 @@ struct ClaudeArchive {
                let entry = try? JSONSerialization.jsonObject(with: line) as? [String: Any] {
                 switch entry["type"] as? String {
                 // 用環境變數指定 token 時，這裡記的是變數名稱而不是 UUID。
-                case "session-owner": owner = (entry["accountUuid"] as? String).map { UUID(uuidString: $0) == nil ? ClaudeAttribution.gateway : $0 }
+                case "session-owner": 
+                    owner = (entry["accountUuid"] as? String).map { id in
+                        UUID(uuidString: id) == nil ? ClaudeAttribution.gateway : [id, entry["organizationUuid"] as? String].compactMap(\.self).joined(separator: "/")
+                    }
+                // 閘道可以沿用 Claude 的登入（credential 是 login），那就還是登入的帳號；用另外的 token 才無從得知。
+                case "api-request-route" where entry["provider"] as? String == "anthropic" || entry["credential"] as? String == "login":
+                    if owner == ClaudeAttribution.gateway { owner = nil }
                 case "api-request-route" where entry["provider"] as? String == "customEndpoint": owner = ClaudeAttribution.gateway
-                case "api-request-route" where entry["provider"] as? String == "anthropic" && owner == ClaudeAttribution.gateway: owner = nil
                 default: break
                 }
             }

@@ -126,6 +126,12 @@ struct ClaudeProfile: Equatable, Sendable {
         return ClaudeProfile(origin: origin, config: paths.lazy.compactMap { try? Data(contentsOf: URL(filePath: $0)) }.first)
     }
 
+    /// 用 `CLAUDE_CONFIG_DIR` 分開登入多個帳號時，慣例是放在 `~/.claude-work` 這類資料夾。
+    static func customFolders(home: String = NSHomeDirectory()) -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: home)) ?? []).filter { $0.hasPrefix(".claude") && $0 != ".claude" }.sorted().map { "\(home)/\($0)" }
+            .filter { folder in [".config.json", ".claude.json"].contains { FileManager.default.fileExists(atPath: "\(folder)/\($0)") } }
+    }
+
     static func all(home: String = NSHomeDirectory()) -> [String: ClaudeProfile] {
         func expand(_ path: String) -> String { path.replacing(/^~/, with: home) }
         func children(_ parent: String, _ suffix: String = "") -> [String] {
@@ -133,6 +139,7 @@ struct ClaudeProfile: Equatable, Sendable {
         }
         var result = ["": load(folder: nil, origin: "Claude Code", home: home)]
         let folders = ["~/.claude", "~/.config/claude"].map { (expand($0), "Claude Code（\($0)）") }
+            + customFolders(home: home).map { ($0, "Claude Code（~\($0.dropFirst(home.count))）") }
             + children("~/Library/Application Support/orca/claude-profiles", "/home").map { ($0, "Orca") }
             + children("~/.config/magpie/claude-accounts").map { ($0, "magpie") }
         for (folder, origin) in folders where FileManager.default.fileExists(atPath: folder) { result[suffix(folder)] = load(folder: folder, origin: origin) }

@@ -202,7 +202,31 @@ private func block(_ account: String?, _ start: String, cost: Double) -> Block {
         }
         #expect(gateway("s1") == "A1 | B | Codex") // 取最近的一筆，不看設定資料夾
         #expect(gateway("s2") == "A1 | B | A3 | Codex")
-        #expect(gateway("s3") == "A1 | A3 | Codex" && gateway(nil) == "A1 | A3 | Codex")
+    }
+    /// 沒有 magpie、它沒有這個工作階段的紀錄，或是別的閘道：照常看設定資料夾，不能直接退回 app 認定的 B。
+    @Test func gatewayWithoutRecordUsesTheConfigFolder() throws {
+        func gateway(_ folder: String?, session: String? = "s1") -> String {
+            var environment = ["ANTHROPIC_BASE_URL": "https://gateway.example.com"]
+            environment["CLAUDE_CONFIG_DIR"] = folder.map { home + $0 }
+            environment["CLAUDE_CODE_SESSION_ID"] = session
+            return others(environment)
+        }
+        #expect(gateway(orca, session: "s3") == "A1 | B | Codex" && gateway(orca, session: nil) == "A1 | B | Codex")
+        try write("/.config/magpie/affinity.json", "壞掉")
+        #expect(gateway(nil) == "B | A3 | Codex")
+        try FileManager.default.removeItem(atPath: home + "/.config")
+        #expect(gateway(nil) == "B | A3 | Codex" && gateway(orca) == "A1 | B | Codex" && gateway("/empty") == "A1 | A3 | Codex")
+    }
+    @Test func customFolders() throws {
+        try write("/.claude-work/.claude.json", config("w@example.com", "o5", "Work"))
+        try write("/.claude-tool/settings.json", "{}")
+        #expect(ClaudeProfile.customFolders(home: home) == [home + "/.claude-work"])
+        try FileManager.default.removeItem(atPath: home + "/Library")
+        try FileManager.default.removeItem(atPath: home + "/.config")
+        let profiles = ClaudeProfile.all(home: home)
+        #expect(Set(profiles.values.map(\.origin)) == ["Claude Code", "Claude Code（~/.claude）", "Claude Code（~/.claude-work）"])
+        #expect(profiles[ClaudeProfile.suffix(home + "/.claude-work")]?.key == "claude|w@example.com|o5")
+        #expect(others(["CLAUDE_CONFIG_DIR": home + "/.claude-work"]) == "A1 | B | A3 | Codex")
     }
 }
 
