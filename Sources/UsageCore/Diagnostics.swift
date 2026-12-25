@@ -46,7 +46,8 @@ public struct Diagnostics: Sendable {
 
         lines += ["", "Accounts"]
         for (index, account) in accounts.enumerated() {
-            lines.append("- #\(index + 1) \(account.provider.rawValue): \(redactor.clean(account.stateCode)), \(account.sourceCode), \(account.meters.count) meters, updated \(Self.stamp(account.updatedAt))"
+            lines.append("- #\(index + 1) \(account.provider.rawValue): \(redactor.clean(account.stateCode)), "
+                         + (account.updatedAt.map { "\(account.sourceCode), \(account.meters.count) meters, updated \(Self.stamp($0))" } ?? "no data")
                          + (account.isUnused ? ", unused" : ""))
         }
         if accounts.isEmpty { lines.append("- none") }
@@ -68,7 +69,7 @@ public struct Diagnostics: Sendable {
         return privateNames + people + projects + Set(rows.map(\.session)) + [NSUserName(), NSFullUserName()]
     }
 
-    static func stamp(_ date: Date?) -> String { date?.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)) ?? "never" }
+    static func stamp(_ date: Date?) -> String { date?.formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)).appending("Z") ?? "never" }
 }
 
 private extension Account {

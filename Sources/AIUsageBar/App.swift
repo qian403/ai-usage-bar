@@ -308,7 +308,7 @@ final class UsageModel {
         let info = Bundle.main.infoDictionary ?? [:]
         report.version = info["CFBundleShortVersionString"] as? String ?? "?"
         report.commit = (info["SourceCommit"] as? String).map { String($0.prefix(7)) }
-        report.system = ProcessInfo.processInfo.operatingSystemVersionString
+        report.system = ProcessInfo.processInfo.operatingSystemVersionString.replacing("Version ", with: "")
         report.language = language ?? "system"
         (report.updatedAt, report.rows, report.accounts, report.events, report.errors) = (updatedAt, snapshot.rows, accounts, serviceEvents, errors.entries)
         report.services = Service.used(rows: snapshot.rows, accounts: accounts, at: .now)

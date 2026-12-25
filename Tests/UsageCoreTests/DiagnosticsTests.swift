@@ -29,7 +29,7 @@ import Testing
 
     @Test func containsWhatIsNeeded() {
         let text = Self.report(errors: ["HTTP 500 from server"])
-        for part in ["AI Usage Bar 1.0 (abcdef1)", "macOS 27.3", "- claude: detected, last usage 2027-01-15T08:00:00", "- grok: detected, no usage", "- kilo: not detected",
+        for part in ["AI Usage Bar 1.0 (abcdef1)", "macOS 27.3", "- claude: detected, last usage 2027-01-15T08:00:00Z", "- grok: detected, no usage", "- kilo: not detected",
                      "- #1 claude: ready, snapshot, 0 meters", "- #2 codex: failed (HTTP 403)", "- #3 copilot: needs access", "- claude: degraded", "- github: no known incident",
                      "- hide personal info: on", "usage: HTTP 500 from server"] { #expect(text.contains(part), "\(part)\n\(text)") }
     }
