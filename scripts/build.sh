@@ -35,7 +35,13 @@ cp .build/release/AIUsageBar "$app/Contents/MacOS/"
 cp "$vendor/package/bin/ccusage" .build/release/aiusage "$app/Contents/Helpers/"
 cp "$vendor/package/LICENSE" "$app/Contents/Resources/ccusage-LICENSE.txt"
 cp Resources/Info.plist "$app/Contents/"
+widget="$app/Contents/PlugIns/AIUsageWidget.appex"
+mkdir -p "$widget/Contents/MacOS"
+cp .build/release/AIUsageWidget "$widget/Contents/MacOS/"
+cp Resources/Widget-Info.plist "$widget/Contents/Info.plist"
 codesign --force --sign "$identity" "$app/Contents/Helpers/"*
+# 小工具一定要在沙盒裡，系統才會載入。只准讀 status.json，不能連網。
+codesign --force --sign "$identity" --entitlements Resources/Widget.entitlements "$widget"
 codesign --force --sign "$identity" "$app"
 mkdir -p build
 rm -rf "build/AI Usage Bar.app"

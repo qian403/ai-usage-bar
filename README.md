@@ -30,6 +30,15 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 2. 沒有安裝 magpie、用的是其他閘道，或沒有經過閘道時，看 `CLAUDE_CONFIG_DIR` 裡的 `.claude.json`；沒有設定就看 `~/.claude.json`。
 3. 都判斷不出來時，略過 app 認定正在使用的帳號。
 
+## 小工具
+
+桌面與通知中心的「額度」小工具：小尺寸顯示目前帳號，中尺寸最多四個帳號，各有 5h、每週的已用百分比與多久後重置。讀數超過一小時會變淡並標出時間；已過重置時間的顯示 `—`。沒有 5h 與每週額度的帳號不列入；Antigravity 依模型分開計算，顯示用得最多的那個。
+
+- 小工具是 app extension（`Sources/AIUsageWidget`），一樣用 SwiftPM 建置：進入點改成系統的 `_NSExtensionMain`，再由 `scripts/build.sh` 包成 `.appex`，所以不需要 Xcode 專案。
+- 系統要求它在沙盒裡執行。`Resources/Widget.entitlements` 只准它讀 `status.json`，不能連網，也碰不到憑證。這個 entitlement 不需要 App Group 或 provisioning profile，但不能上架 Mac App Store。
+- 顯示的數字改變時由 app 通知更新，倒數由小工具自己排程。
+- 只用 Apple Development 憑證簽章測試過；ad hoc 簽章能不能載入小工具沒有確認。
+
 ## 資料方案
 
 內附 [ccusage](https://github.com/ccusage/ccusage) 的原生執行檔並讀它的 JSON，不自己解析：它不需要 node，支援 20 種工具，去重、fork 與計價規則也有人持續維護。

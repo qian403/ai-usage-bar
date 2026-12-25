@@ -1,6 +1,7 @@
 import SwiftUI
 import UsageCore
 import UserNotifications
+import WidgetKit
 
 @main
 struct AIUsageBarApp: App {
@@ -99,6 +100,7 @@ final class UsageModel {
     @ObservationIgnored private var alerts = UserDefaults.standard.data(forKey: "quotaAlerts")
         .flatMap { try? JSONDecoder().decode(QuotaAlerts.self, from: $0) } ?? QuotaAlerts()
     @ObservationIgnored private var status: Status?
+    @ObservationIgnored private var widgetReloadedAt = Date.distantPast
     @ObservationIgnored private var hoursReadAt = Date.distantPast
     @ObservationIgnored private var warnedSessions = UserDefaults.standard.stringArray(forKey: "warnedSessions") ?? []
     @ObservationIgnored private let hotKey = HotKey()
@@ -151,6 +153,11 @@ final class UsageModel {
         let new = Status(accounts: accounts, titles: Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, title(of: $0)) }), active: active,
                          block: snapshot.currentBlock(at: now, account: active))
         guard new != status, (try? new.write()) != nil else { return }
+        // 系統限制小工具每天更新的次數，畫面沒變就半小時才通知一次。
+        if !new.looksSame(as: status) || now.timeIntervalSince(widgetReloadedAt) > 1800 {
+            WidgetCenter.shared.reloadAllTimelines()
+            widgetReloadedAt = now
+        }
         status = new
     }
 
