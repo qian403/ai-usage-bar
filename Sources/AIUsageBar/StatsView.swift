@@ -13,17 +13,14 @@ enum Page: String, CaseIterable, Identifiable {
     }
 }
 
-enum Span: String, CaseIterable, Identifiable {
-    case week = "7d", month = "30d", quarter = "90d", all = "全部", custom = "自訂"
-    var id: String { rawValue }
-    var days: Int? { switch self { case .week: 7; case .month: 30; case .quarter: 90; default: nil } }
-}
+/// 工具列的範圍選單。nil 是自訂日期。
+private let pickerSpans: [DateSpan] = [.d3, .d7, .d30, .d90, .all]
 
 struct StatsView: View {
     @Environment(UsageModel.self) private var model
     @State private var page: Page = .usage
     @State private var tool: String?
-    @State private var span: Span = .month
+    @State private var span: DateSpan? = .d30
     @State private var from = Calendar.current.date(byAdding: .day, value: -29, to: .now)!
     @State private var through = Date.now
     @State private var isPickingDates = false
@@ -39,7 +36,7 @@ struct StatsView: View {
             content.navigationTitle(page.rawValue).toolbar { filters }
         }
         .frame(minWidth: 960, minHeight: 680)
-        .onChange(of: span) { isPickingDates = span == .custom }
+        .onChange(of: span) { isPickingDates = span == nil }
         .task(id: Query(tool: tool, from: bounds.0, through: bounds.1, revision: model.revision)) {
             rows = model.snapshot.rows.filtered(tool: tool, from: bounds.0, through: bounds.1)
         }
@@ -51,19 +48,16 @@ struct StatsView: View {
     private struct Query: Hashable { let tool: String?; let from, through: String; let revision: Int }
 
     private var bounds: (String, String) {
-        if span == .custom { return (Day.key(from), Day.key(through)) }
-        guard let days = span.days else { return ("0000", "9999") }
-        return (Day.key(Calendar.current.date(byAdding: .day, value: 1 - days, to: .now)!), "9999")
+        span?.bounds(at: .now) ?? (Day.key(from), Day.key(through))
     }
 
     private var dates: String {
         let style = Date.FormatStyle.dateTime.year().month(.twoDigits).day(.twoDigits).locale(.taiwan)
         return "\(from.formatted(style)) – \(through.formatted(style))"
     }
-    fileprivate static let allTime = "全部時間"
     /// 目前篩選的名稱，例如「30d · Codex」。
     private var scope: String {
-        [span == .custom ? dates : span == .all ? Self.allTime : span.rawValue, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")
+        [span?.label ?? dates, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")
     }
 
     private func hidingNames(_ projects: [Summary]) -> [Summary] {
@@ -110,8 +104,11 @@ struct StatsView: View {
                         ForEach(model.snapshot.rows.byTool()) { Text($0.label).tag(Optional($0.id)) }
                     }
                 }
-                Picker("日期範圍", selection: $span) { ForEach(Span.allCases) { Text($0.rawValue).tag($0) } }
-                if span == .custom {
+                Picker("日期範圍", selection: $span) {
+                    ForEach(pickerSpans, id: \.self) { Text($0.label).tag(Optional($0)) }
+                    Text("自訂").tag(DateSpan?.none)
+                }
+                if span == nil {
                     Button(dates) { isPickingDates = true }
                         .monospacedDigit().fixedSize()
                         .popover(isPresented: $isPickingDates, arrowEdge: .bottom) { datePickers }
@@ -144,15 +141,15 @@ private struct UsagePage: View {
     private struct Bar: Identifiable { let id, series: String; let color: Color; let date: Date; let value: Double }
 
     var body: some View {
-        let table = rows.by(period), tools = lifetime.byTool().sorted { $0.total > $1.total }
+        let table = rows.by(period), summary = RangeSummary(rows: rows)
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .lastTextBaseline, spacing: 24) {
-                figure("全部時間總計", lifetime.total(), size: 36)
+                figure(scope, summary.headline, size: 36)
                 Spacer()
-                if scope != StatsView.allTime { figure(scope, rows.total(), size: 22, alignment: .trailing) }
+                if scope != DateSpan.all.label { figure(DateSpan.all.label, lifetime.total(), size: 17, alignment: .trailing) }
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 20)], spacing: 6) {
-                ForEach(tools) { tool in
+                ForEach(summary.tools) { tool in
                     HStack(spacing: 6) {
                         Circle().fill(Palette.tool(tool.id)).frame(width: 8, height: 8)
                         Text(tool.label).foregroundStyle(.secondary)
@@ -260,8 +257,8 @@ private struct UsagePage: View {
         .chartLegend(series.count > 1 ? .visible : .hidden)
         .chartXSelection(value: $hovered)
         .chartXAxis {
-            // 週的預設刻度以週日起算，和表格的週一不同，所以自己給。
-            if period == .week {
+            // 週的預設刻度以週日起算，和表格的週一不同；月的預設刻度會重複同一個月。所以都自己給。
+            if period != .day {
                 let step = max(1, table.count / 8)
                 AxisMarks(values: stride(from: 0, to: table.count, by: step).map { Day.date(table[$0].id) }) { _ in
                     AxisValueLabel(format: dayFormat(table))
