@@ -44,18 +44,18 @@ import Testing
     @Test func moves() {
         var layout = OverviewLayout([OverviewSection("A", [.init(.lifetime), .init(.usage), .init(.tools)]), OverviewSection("B")])
         let ids = layout.sections[0].cards.map(\.id)
-        layout.move(card: ids[0], onto: ids[2])
+        layout.move(card: ids[0], to: BoardSlot(section: 0, index: 2))
         #expect(layout.sections[0].cards.map(\.id) == [ids[1], ids[2], ids[0]])
-        layout.move(card: ids[0], onto: ids[1])
+        layout.move(card: ids[0], to: BoardSlot(section: 0, index: 0))
         #expect(layout.sections[0].cards.map(\.id) == ids)
         layout.move(card: ids[0], by: 1)
         layout.move(card: ids[0], by: -1)
         layout.move(card: ids[0], by: -1)
         #expect(layout.sections[0].cards.map(\.id) == ids)
-        layout.move(card: ids[1], onto: ids[1])
-        layout.move(card: ids[1], toEndOf: layout.sections[1].id)
+        layout.move(card: ids[1], to: BoardSlot(section: 1, index: 9))
         #expect(layout.sections.map { $0.cards.map(\.id) } == [[ids[0], ids[2]], [ids[1]]])
-        layout.move(card: ids[0], onto: ids[1])
+        layout.move(card: ids[0], to: BoardSlot(section: 5, index: 0))
+        layout.move(card: ids[0], to: BoardSlot(section: 1, index: 0))
         #expect(layout.sections[1].cards.map(\.id) == [ids[0], ids[1]])
         layout.remove(card: ids[1])
         layout.moveSection(layout.sections[0].id, by: 1)
@@ -86,6 +86,82 @@ import Testing
     @Test func fillsRowsLeftByWrapping() {
         let frames = CardGrid.frames([.wide, .large, .small], width: 750) { _, _ in 100 }
         #expect(frames[0].width == 750 && frames[1].width == 750 && frames[2].width < 260)
+    }
+}
+
+@Suite("拖曳卡片") struct BoardTests {
+    private let sizes: [[CardSize]] = [[.wide, .small, .small, .large], [.large, .small], []]
+    private var layout: OverviewLayout {
+        OverviewLayout(sizes.enumerated().map { number, sizes in OverviewSection("\(number)", sizes.map { OverviewCard(.tools, $0) }) })
+    }
+    private func height(_ item: BoardItem) -> Double {
+        switch item { case .header, .footer: 24; case .add: 90; case .card(_, let size): size == .large ? 260 : size == .wide ? 150 : 120 }
+    }
+    private func frames(_ layout: OverviewLayout, _ width: Double) -> [(item: BoardItem, frame: CGRect)] {
+        let items = layout.items(isEditing: true)
+        return Array(zip(items, Board.frames(items, width: width) { index, _ in height(items[index]) })).map { ($0.0, $0.1) }
+    }
+    private func frame(of card: UUID, in layout: OverviewLayout, _ width: Double) -> CGRect {
+        frames(layout, width).first { if case .card(card, _) = $0.item { true } else { false } }!.frame
+    }
+
+    @Test func nothingOverlaps() {
+        for width in [300.0, 700, 1000, 1500] {
+            let frames = frames(layout, width).map(\.frame)
+            for (index, frame) in frames.enumerated() {
+                #expect(frame.minX >= 0 && frame.maxX <= width + 0.01)
+                for other in frames[..<index] { #expect(!frame.insetBy(dx: 0.01, dy: 0.01).intersects(other)) }
+            }
+        }
+    }
+    @Test func hidesCollapsedCardsOnlyWhenBrowsing() {
+        var layout = layout
+        layout.sections[0].isCollapsed = true
+        #expect(layout.items(isEditing: false).count == 3 + 2)
+        #expect(layout.items(isEditing: true).count == 3 + 6 + 3 + 1)
+    }
+    /// 剛拿起來還沒移動時，不能自己換位置。
+    @Test func staysPutUntilMoved() {
+        let layout = layout
+        for (number, section) in layout.sections.enumerated() {
+            for (index, card) in section.cards.enumerated() {
+                let frame = frame(of: card.id, in: layout, 1000)
+                #expect(layout.slot(for: card.id, at: CGPoint(x: frame.midX, y: frame.midY), width: 1000, height: height) == BoardSlot(section: number, index: index))
+            }
+        }
+    }
+    /// 拖到任何位置的正中央，就會排到那個位置，跨區塊和空區塊也一樣。
+    @Test func reachesEverySlot() {
+        let layout = layout, card = layout.sections[0].cards[1].id
+        for (number, section) in layout.sections.enumerated() {
+            for index in 0...section.cards.count - (number == 0 ? 1 : 0) {
+                var wanted = layout
+                wanted.move(card: card, to: BoardSlot(section: number, index: index))
+                let target = frame(of: card, in: wanted, 1000)
+                var result = layout
+                result.move(card: card, to: layout.slot(for: card, at: CGPoint(x: target.midX, y: target.midY), width: 1000, height: height)!)
+                #expect(frame(of: card, in: result, 1000) == target)
+            }
+        }
+    }
+    /// 停在任何一點時，換位一次就穩定，不會來回跳。
+    @Test func settlesAnywhere() {
+        for width in [500.0, 1400] {
+            for card in layout.sections.flatMap(\.cards).indices {
+                var layout = layout
+                let id = layout.sections.flatMap(\.cards)[card].id
+                for y in stride(from: -50.0, through: 1300, by: 90) {
+                    for x in stride(from: 0.0, through: width, by: 170) {
+                        let center = CGPoint(x: x, y: y)
+                        layout.move(card: id, to: layout.slot(for: id, at: center, width: width, height: height)!)
+                        let settled = layout
+                        layout.move(card: id, to: layout.slot(for: id, at: center, width: width, height: height)!)
+                        #expect(layout == settled)
+                    }
+                }
+                #expect(Set(layout.sections.flatMap(\.cards).map(\.id)).count == 6)
+            }
+        }
     }
 }
 

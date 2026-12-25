@@ -112,21 +112,15 @@ public struct OverviewLayout: Codable, Hashable, Sendable {
 
     // MARK: 編輯
 
-    private func position(of card: UUID) -> (section: Int, card: Int)? {
+    public func position(of card: UUID) -> (section: Int, card: Int)? {
         for (s, section) in sections.enumerated() { if let c = section.cards.firstIndex(where: { $0.id == card }) { return (s, c) } }
         return nil
     }
-    /// 放到另一張卡片的位置：往後拖就排在它後面，往前拖就排在它前面。
-    public mutating func move(card: UUID, onto target: UUID) {
-        guard card != target, let from = position(of: card), let to = position(of: target) else { return }
-        // 同一區塊往後拖時，先移除會讓目標往前一格，所以原本的索引正好是它的後面。
+    /// 放到區塊的第幾個位置，索引以卡片先拿出來之後為準。
+    public mutating func move(card: UUID, to slot: BoardSlot) {
+        guard let from = position(of: card), sections.indices.contains(slot.section) else { return }
         let moved = sections[from.section].cards.remove(at: from.card)
-        sections[to.section].cards.insert(moved, at: to.card)
-    }
-    /// 放到區塊的最後。
-    public mutating func move(card: UUID, toEndOf section: UUID) {
-        guard let from = position(of: card), let to = sections.firstIndex(where: { $0.id == section }) else { return }
-        sections[to].cards.append(sections[from.section].cards.remove(at: from.card))
+        sections[slot.section].cards.insert(moved, at: min(slot.index, sections[slot.section].cards.count))
     }
     /// 在同一區塊內往前或往後一格。
     public mutating func move(card: UUID, by offset: Int) {
@@ -172,6 +166,75 @@ public enum CardGrid {
             let tallest = line.map(\.height).max() ?? 0
             frames += line.map { CGRect(x: $0.minX, y: y, width: $0.width, height: tallest) }
             y += tallest + spacing
+        }
+        return frames
+    }
+}
+
+/// 卡片在哪個區塊的第幾個位置。
+public struct BoardSlot: Hashable, Sendable {
+    public var section, index: Int
+    public init(section: Int, index: Int) { (self.section, self.index) = (section, index) }
+}
+
+/// 整個總覽頁由上到下的內容。全部放在同一個版面裡，卡片換區塊時仍是同一個畫面，不會重新載入。
+public enum BoardItem: Hashable, Sendable {
+    case header(UUID), card(UUID, CardSize), add(UUID), footer
+}
+
+public extension OverviewLayout {
+    func items(isEditing: Bool) -> [BoardItem] {
+        sections.flatMap { section -> [BoardItem] in
+            let cards = isEditing || !section.isCollapsed ? section.cards.map { BoardItem.card($0.id, $0.size) } : []
+            return [.header(section.id)] + cards + (isEditing ? [.add(section.id)] : [])
+        } + (isEditing ? [.footer] : [])
+    }
+
+    /// 拖曳中的卡片該排在哪裡：逐一試算每個位置，選排好之後離卡片中心最近的。
+    /// 結果只看卡片拖到哪，和目前的順序幾乎無關，所以大小不同的卡片換位時不會來回跳。
+    func slot(for card: UUID, at center: CGPoint, width: Double, height: (BoardItem) -> Double) -> BoardSlot? {
+        guard let from = position(of: card) else { return nil }
+        let current = BoardSlot(section: from.section, index: from.card)
+        func distance(_ slot: BoardSlot) -> Double {
+            var layout = self
+            layout.move(card: card, to: slot)
+            let items = layout.items(isEditing: true)
+            let frames = Board.frames(items, width: width) { index, _ in height(items[index]) }
+            guard let index = items.firstIndex(where: { if case .card(card, _) = $0 { true } else { false } }) else { return .infinity }
+            return hypot(frames[index].midX - center.x, frames[index].midY - center.y)
+        }
+        let slots = sections.enumerated().flatMap { number, section in
+            (0...section.cards.count - (number == from.section ? 1 : 0)).map { BoardSlot(section: number, index: $0) }
+        }
+        guard let best = slots.map({ (slot: $0, distance: distance($0)) }).min(by: { $0.distance < $1.distance }) else { return nil }
+        // 差不多近就不動，免得手抖時在分界上切換。
+        return best.distance < distance(current) - 8 ? best.slot : current
+    }
+}
+
+public enum Board {
+    public static func frames(_ items: [BoardItem], width: Double, height: (Int, Double) -> Double) -> [CGRect] {
+        var frames: [CGRect] = [], y = 0.0, index = 0
+        while index < items.count {
+            var sizes: [CardSize] = []
+            grid: for item in items[index...] {
+                switch item {
+                case .card(_, let size): sizes.append(size)
+                case .add: sizes.append(.small)
+                case .header, .footer: break grid
+                }
+            }
+            if sizes.isEmpty {
+                if index > 0 { y += 24 }
+                frames.append(CGRect(x: 0, y: y, width: width, height: height(index, width)))
+                index += 1
+            } else {
+                let start = index
+                if start > 0 { y += 10 }
+                frames += CardGrid.frames(sizes, width: width) { height(start + $0, $1) }.map { $0.offsetBy(dx: 0, dy: y) }
+                index += sizes.count
+            }
+            y = Double(frames.map(\.maxY).max() ?? 0)
         }
         return frames
     }

@@ -51,6 +51,9 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 - `CodexAttribution`：Codex 的 5h 區間也依帳號分開。看 Codex 建立工作階段時寫下的帳號 ID（`state_5.sqlite` 或紀錄檔第一行，2026 年 9 月以後才有），不看資料夾，因為 Orca 會把各帳號的紀錄都複製到 `~/.codex`。較早的紀錄在只出現過一個帳號時歸給它；經過自訂供應商的一律「無法歸屬」。ccusage 沒有 Codex 的區間報表，所以由每小時用量依同樣規則組成。有些 ChatGPT 方案只有每週額度，這時區間只代表用量，不對應額度。
 - 每小時用量：用 24 個固定時區各跑一次 ccusage 日報，相減得到，去重規則因此和其他畫面相同。OpenCode 資料庫太大，直接查詢後按當天總量縮放。
 - 每日熱力圖：最近 53 週。選了帳號時只看 Claude，費用依該帳號當天的 token 比例分攤。顏色以第 95 百分位為最深，單一極端的日子才不會蓋過其他天。
+- 登入提醒：需要重新登入或授權的帳號會列在面板下方。通知預設關閉，同一帳號的同一種問題只發一次，恢復後才重新計算。token 自然到期滿一天才通知，因為工具下次使用時會自己換新；被伺服器拒絕或需要授權的，持續 30 分鐘才通知。
+- 服務狀態：`ServiceStatus.swift` 列出每一家的狀態頁與要看的項目，只看和寫程式有關的，例如 OpenAI 只看 Codex 與登入。
+- 卡片拖曳：整頁是同一個 `Layout`，被拿起的卡片由它放在滑鼠的位置，其他卡片以 spring 動畫讓位。換到哪一格由 `OverviewLayout.slot` 逐一試算，選離卡片中心最近的。
 - 總覽版面：`OverviewLayout` 存在 app 的偏好設定，不認得的卡片會略過，其他照常。新增一種卡片：在 `CardKind` 加一個 case，再到 `OverviewCardView` 接上畫面。
 - 工作階段消耗異常：這個小時的費用超過最近 14 天同一工具「每個工作階段每小時」第 95 百分位的兩倍，而且至少 $1；樣本不到 50 筆不判斷。
 - 額度歷史：`quota-history.jsonl`，只在數值改變時寫入，保留 180 天、最多 5 萬筆。
@@ -97,8 +100,27 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 - 憑證只存在記憶體，只送到發行它的供應商。網址寫死在程式裡，不跟隨重新導向。
 - Keychain 項目要按下「授權讀取」才會讀，由 macOS 詢問是否允許。背景更新不會跳視窗。選「永遠允許」之後才能自動更新；其他工具建立的項目可能連續問兩次，每一次都要選「永遠允許」，沒有完全生效時會顯示「只允許了這一次」。授權綁在簽章上，`scripts/build.sh` 會自動用鑰匙圈裡的 Apple Development 憑證，重新 build 後授權仍然有效。沒有憑證時改用 ad hoc 簽章，每次 build 都要再允許一次。用 `SIGN_IDENTITY` 可以指定別的憑證。
 - 同一帳號最多每 10 分鐘查一次，用量正在上升時 5 分鐘，失敗會退避到最長 1 小時。
-- 其餘對外連線只有 [LiteLLM 公開價格表](https://github.com/BerriAI/litellm)，遇到沒有價格的模型才下載，每天最多一次。ccusage 一律以離線模式執行並關閉遙測。
+- 打開面板會查詢全部帳號；背景只查 Claude 與 Codex，開了登入通知才每小時多查一次其他家。
 - 快取在 `~/Library/Application Support/AIUsageBar`，不含對話內容或憑證。刪除 `usage.json` 會重建；刪除 `claude` 會失去已被清除的 session 用量。
+
+## 對外連線
+
+除了上面各帳號的額度端點，只有這些。都是不帶憑證、Cookie、帳號或用量資料的 GET，不跟隨重新導向。
+
+- [LiteLLM 公開價格表](https://github.com/BerriAI/litellm)：遇到沒有價格的模型才下載，每天最多一次。ccusage 一律以離線模式執行並關閉遙測。
+- 官方狀態頁：只查這台 Mac 用得到的（最近 30 天有用量，或有還能用的登入），每 10 分鐘最多一次，失敗會退避到最長 1 小時。有事件時才顯示。
+
+| 服務 | 網址 |
+|---|---|
+| Claude | `https://status.claude.com/api/v2/summary.json` |
+| OpenAI | `https://status.openai.com/api/v2/summary.json` |
+| GitHub Copilot | `https://www.githubstatus.com/api/v2/summary.json` |
+| Cursor、Grok | `https://status.x.ai/api/compat/summary.json` |
+| Kilo | `https://status.kilo.ai/api/v2/summary.json` |
+| Windsurf | `https://status.windsurf.com/api/v2/summary.json` |
+| OpenCode | `https://status.opencode.ai/api/status` |
+
+Cursor 的狀態頁已搬到 x.ai，`status.cursor.com` 會轉到上面的網址。Antigravity 與 Ollama 沒有找到官方狀態頁，所以不顯示。
 
 ## 更新 ccusage
 

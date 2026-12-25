@@ -130,6 +130,7 @@ public actor AccountStore {
         logins += group.items.compactMap { keychain[$0.id] }
         account.plan = logins.lazy.compactMap(\.plan).first ?? account.plan
         let usable = logins.filter { !$0.isExpired(at: now) }.sorted { $0.expires ?? .distantFuture > $1.expires ?? .distantFuture }
+        account.loginExpiredAt = usable.isEmpty ? logins.compactMap(\.expires).max() : nil
         if usable.isEmpty {
             // 先前查到的數字留著，畫面會依時間標成舊資料或換下一層來源。
             account.state = group.items.contains { unread[$0.id] == .needsAuthorization } ? .needsAuthorization : .needsLogin
@@ -248,7 +249,7 @@ public actor AccountStore {
     private static func order(_ provider: Provider) -> Int { Provider.allCases.firstIndex(of: provider)! }
 }
 
-private extension URLSessionConfiguration {
+extension URLSessionConfiguration {
     static var `private`: URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
@@ -259,7 +260,7 @@ private extension URLSessionConfiguration {
 }
 
 /// 不跟隨任何重新導向，憑證不會被帶到別的網域。
-private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+final class NoRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 }

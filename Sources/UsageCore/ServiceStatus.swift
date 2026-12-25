@@ -1,0 +1,185 @@
+import Foundation
+
+/// 有官方公開狀態頁的服務。Antigravity 與 Ollama 沒有官方狀態頁，所以不在這裡。
+public enum Service: String, CaseIterable, Sendable {
+    case claude, openAI, github, cursor, grok, kilo, windsurf, openCode
+
+    public var name: String {
+        switch self {
+        case .claude: "Claude"; case .openAI: "OpenAI"; case .github: "GitHub Copilot"; case .cursor: "Cursor"
+        case .grok: "Grok"; case .kilo: "Kilo"; case .windsurf: "Windsurf"; case .openCode: "OpenCode"
+        }
+    }
+    /// 給人看的狀態頁。
+    public var page: URL {
+        switch self {
+        case .claude: URL(string: "https://status.claude.com")!
+        case .openAI: URL(string: "https://status.openai.com")!
+        case .github: URL(string: "https://www.githubstatus.com")!
+        case .cursor, .grok: URL(string: "https://status.x.ai")!
+        case .kilo: URL(string: "https://status.kilo.ai")!
+        case .windsurf: URL(string: "https://status.windsurf.com")!
+        case .openCode: URL(string: "https://status.opencode.ai")!
+        }
+    }
+    var endpoint: URL {
+        switch self {
+        // Cursor 的狀態頁在 2026 年 10 月搬到 x.ai，這是 status.cursor.com 的 JSON 轉過去的位置。
+        case .cursor, .grok: page.appending(path: "api/compat/summary.json")
+        case .openCode: page.appending(path: "api/status")
+        default: page.appending(path: "api/v2/summary.json")
+        }
+    }
+    /// 只看和寫程式有關的項目，名稱開頭符合就算。狀態頁改名而全部對不到時，改看整頁。
+    var watched: [String] {
+        switch self {
+        case .claude: ["Claude Code", "Claude API", "claude.ai"]
+        case .openAI: ["Codex", "CLI", "VS Code extension", "Login"]
+        case .github: ["Copilot"]
+        case .cursor: ["IDE", "Grok Build: cursor.com", "Third-party Model Providers"]
+        case .grok: ["Grok Build: Terminal UI"]
+        case .kilo: ["Kilo Cloud Platform", "Kilo AI Gateway"]
+        case .windsurf: ["Cascade", "Windsurf Tab"]
+        case .openCode: ["inference", "go"]
+        }
+    }
+    private var providers: [Provider] {
+        switch self {
+        case .claude: [.claude]; case .openAI: [.codex]; case .github: [.copilot]; case .cursor: [.cursor]
+        case .grok: []; case .kilo: [.kilo]; case .windsurf: [.windsurf]; case .openCode: [.opencodeGo]
+        }
+    }
+    private var tools: [String] {
+        switch self {
+        case .claude: ["claude", "claude-app"]; case .openAI: ["codex"]; case .github: ["copilot", "vscode"]
+        case .grok: ["grok"]; case .kilo: ["kilo"]; case .cursor, .windsurf, .openCode: []
+        }
+    }
+
+    /// 這台 Mac 用得到的服務：最近 30 天有用量，或有還能用的登入。
+    public static func used(rows: [UsageRow], accounts: [Account], at now: Date) -> Set<Service> {
+        let since = Day.key(now - 30 * 86_400), tools = Set(rows.lazy.filter { $0.day >= since }.map(\.tool))
+        let providers = Set(accounts.filter { !$0.isUnused && $0.state != .needsLogin }.map(\.provider))
+        return Set(allCases.filter { !tools.isDisjoint(with: $0.tools) || !providers.isDisjoint(with: $0.providers) })
+    }
+}
+
+public struct ServiceEvent: Hashable, Identifiable, Sendable {
+    public enum Level: Int, Comparable, Sendable {
+        case maintenance, degraded, outage
+        public static func < (a: Level, b: Level) -> Bool { a.rawValue < b.rawValue }
+    }
+    public var service: Service
+    public var level: Level
+    /// 狀態頁寫的事件名稱；沒有的話是受影響的項目。
+    public var title: String
+    public var id: Service { service }
+}
+
+enum ServiceStatusAPI {
+    enum Reading: Equatable { case normal, event(ServiceEvent) }
+
+    /// nil 表示格式不認得。
+    static func parse(_ service: Service, _ data: Data) -> Reading? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let components = json["components"] as? [[String: Any]] else { return nil }
+        return service == .openCode ? openCode(components) : statuspage(service, components, incidents: json["incidents"] as? [[String: Any]] ?? [])
+    }
+
+    /// Atlassian Statuspage 的格式，OpenAI（incident.io）與 x.ai 也提供相容的版本。
+    private static func statuspage(_ service: Service, _ components: [[String: Any]], incidents: [[String: Any]]) -> Reading? {
+        func name(_ item: [String: Any]) -> String { item["name"] as? String ?? "" }
+        func isWatched(_ item: [String: Any]) -> Bool { service.watched.contains { name(item).hasPrefix($0) } }
+        let parts = components.filter { $0["group"] as? Bool != true }, known = parts.filter(isWatched)
+        let affected = (known.isEmpty ? parts : known).compactMap { item in level(item["status"] as? String).map { (name: name(item), level: $0) } }
+        // 沒寫影響哪些項目的事件，不知道有沒有關係，還是列出來。
+        let open = incidents.filter { incident in
+            let scope = incident["components"] as? [[String: Any]] ?? []
+            return !["resolved", "postmortem", "completed"].contains(incident["status"] as? String) && (known.isEmpty || scope.isEmpty || scope.contains(where: isWatched))
+        }
+        let levels = affected.map(\.level) + open.map { $0["impact"] as? String == "critical" ? .outage : .degraded }
+        guard let level = levels.max() else { return .normal }
+        let title = open.map(name).first { !$0.isEmpty } ?? names(affected.filter { $0.level == level }.map(\.name))
+        return .event(ServiceEvent(service: service, level: level, title: title))
+    }
+    private static func level(_ status: String?) -> ServiceEvent.Level? {
+        switch status {
+        case nil, "operational": nil
+        case "under_maintenance": .maintenance
+        case "major_outage", "full_outage": .outage
+        default: .degraded
+        }
+    }
+
+    /// https://opencode.ai/status 說明的公開 API。
+    private static func openCode(_ components: [[String: Any]]) -> Reading? {
+        let known = components.filter { Service.openCode.watched.contains($0["service"] as? String ?? "") }
+        guard !known.isEmpty else { return nil }
+        let affected = known.compactMap { item -> (name: String, level: ServiceEvent.Level)? in
+            guard let status = item["status"] as? String, status != "operational" else { return nil }
+            return (item["service"] as? String == "go" ? "Go" : "Inference API", status == "outage" ? .outage : .degraded)
+        }
+        guard let level = affected.map(\.level).max() else { return .normal }
+        return .event(ServiceEvent(service: .openCode, level: level, title: names(affected.map(\.name))))
+    }
+    private static func names(_ names: [String]) -> String {
+        names.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }.joined(separator: "、")
+    }
+}
+
+/// 讀取各家的公開狀態頁。只送一般的 GET，不帶憑證、Cookie 或任何帳號與用量資料。
+public actor ServiceStatusStore {
+    static let interval: TimeInterval = 600
+    /// 太久沒有確認的事件不再顯示。
+    static let expiry: TimeInterval = 3600
+
+    private var attemptedAt: [URL: Date] = [:]
+    private var backoffs: [URL: Backoff] = [:]
+    private var events: [Service: (event: ServiceEvent, readAt: Date)] = [:]
+    private let fetch: @Sendable (URLRequest) async throws -> (Data, Int)
+
+    public init() {
+        let session = URLSession(configuration: .private, delegate: NoRedirects(), delegateQueue: nil)
+        self.init { request in
+            let (data, response) = try await session.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+    }
+    init(fetch: @escaping @Sendable (URLRequest) async throws -> (Data, Int)) { self.fetch = fetch }
+
+    static func request(_ url: URL) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("AIUsageBar", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    /// 同一個網址最多每 10 分鐘讀一次，失敗時退避到最長 1 小時。
+    public func refresh(_ services: Set<Service>, at now: Date = .now) async -> [ServiceEvent] {
+        let due = Dictionary(grouping: services, by: \.endpoint).filter { url, _ in
+            now.timeIntervalSince(attemptedAt[url] ?? .distantPast) >= Self.interval - 10 && backoffs[url, default: Backoff()].until <= now
+        }
+        for url in due.keys { attemptedAt[url] = now }
+        await withTaskGroup(of: (URL, Data?).self) { tasks in
+            for url in due.keys {
+                tasks.addTask { [fetch] in
+                    guard let (data, status) = try? await fetch(Self.request(url)), status == 200 else { return (url, nil) }
+                    return (url, data)
+                }
+            }
+            for await (url, data) in tasks {
+                let readings = due[url]!.map { service in (service, data.flatMap { ServiceStatusAPI.parse(service, $0) }) }
+                if readings.contains(where: { $0.1 == nil }) { backoffs[url, default: Backoff()].fail(at: now, retryAfter: nil) } else { backoffs[url] = nil }
+                for (service, reading) in readings {
+                    switch reading {
+                    case .normal: events[service] = nil
+                    case .event(let event): events[service] = (event, now)
+                    case nil: break
+                    }
+                }
+            }
+        }
+        events = events.filter { services.contains($0.key) && now.timeIntervalSince($0.value.readAt) < Self.expiry }
+        return Service.allCases.compactMap { events[$0]?.event }
+    }
+}

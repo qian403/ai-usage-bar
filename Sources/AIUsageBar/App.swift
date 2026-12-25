@@ -64,6 +64,10 @@ final class UsageModel {
     private(set) var snapshot = Snapshot()
     private(set) var quotas: [ToolQuota] = []
     private(set) var accounts: [Account] = []
+    /// 正在發生的服務事件，平常是空的。
+    private(set) var serviceEvents: [ServiceEvent] = []
+    /// 統計視窗目前的頁面。
+    var page = Page.overview
     private var loadingAccounts = 0
     /// 正在等系統授權視窗的帳號。
     private(set) var authorizing: Set<String> = []
@@ -85,6 +89,7 @@ final class UsageModel {
     /// 組合被其他 app 佔用。
     private(set) var isShortcutTaken = false
     private(set) var isNotifying = UserDefaults.standard.bool(forKey: "isNotifying")
+    private(set) var isNotifyingLogins = UserDefaults.standard.bool(forKey: "isNotifyingLogins")
     private(set) var isLoading = false
     private(set) var progress: Double?
     private(set) var error: String?
@@ -94,11 +99,15 @@ final class UsageModel {
 
     @ObservationIgnored private let store: UsageStore
     @ObservationIgnored private let accountStore = AccountStore()
+    @ObservationIgnored private let serviceStore = ServiceStatusStore()
     @ObservationIgnored private var watcher: Watcher?
     @ObservationIgnored private var localQuotas = LocalQuotas()
     @ObservationIgnored private var rawAccounts: [Account] = []
     @ObservationIgnored private var alerts = UserDefaults.standard.data(forKey: "quotaAlerts")
         .flatMap { try? JSONDecoder().decode(QuotaAlerts.self, from: $0) } ?? QuotaAlerts()
+    @ObservationIgnored private var loginAlerts = UserDefaults.standard.data(forKey: "loginAlerts")
+        .flatMap { try? JSONDecoder().decode(LoginAlerts.self, from: $0) } ?? LoginAlerts()
+    @ObservationIgnored private var sweptAt = Date.distantPast
     @ObservationIgnored private var status: Status?
     @ObservationIgnored private var widgetReloadedAt = Date.distantPast
     @ObservationIgnored private var hoursReadAt = Date.distantPast
@@ -127,6 +136,8 @@ final class UsageModel {
         Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshAccounts(.background)
+                await self?.sweepLogins()
+                await self?.refreshServices()
                 try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
             }
         }
@@ -143,6 +154,7 @@ final class UsageModel {
         if title != menuTitle { menuTitle = title }
         history.record(accounts)
         notify(at: now)
+        notifyLogins(at: now)
         if !isLoading, error == nil { WeeklyDigestNotifier.shared.check(snapshot.rows, updatedAt: updatedAt, isPrivate: isPrivate, at: now) }
         writeStatus(at: now)
     }
@@ -226,7 +238,48 @@ final class UsageModel {
         return ([claude] + quotas.filter { $0.tool != "claude" }).current(at: now)
     }
 
+    /// 帳號名稱多半是 email，看不出是哪一家，所以前面加上供應商。
+    func names(of accounts: [Account]) -> [String] {
+        accounts.map { account in
+            let title = title(of: account), provider = account.provider == .codex ? "Codex" : account.provider.name
+            if title.hasPrefix(account.provider.name) { return title }
+            return self.accounts.count { $0.provider == account.provider } == 1 ? provider : "\(provider) \(title)"
+        }
+    }
+
+    // MARK: 服務狀態
+
+    private func refreshServices() async {
+        // 用量還沒讀進來時不知道用了哪些工具，下一輪再查。
+        guard !snapshot.rows.isEmpty || !accounts.isEmpty else { return }
+        let events = await serviceStore.refresh(Service.used(rows: snapshot.rows, accounts: accounts, at: .now))
+        if events != serviceEvents { serviceEvents = events }
+    }
+
     // MARK: 通知
+
+    func setNotifyingLogins(_ isOn: Bool) async {
+        isNotifyingLogins = isOn ? await isAllowedToNotify() : false
+        UserDefaults.standard.set(isNotifyingLogins, forKey: "isNotifyingLogins")
+        await sweepLogins()
+    }
+
+    /// 背景平常只查 Claude 和 Codex；開了登入通知才每小時把其他家也看一次。
+    private func sweepLogins() async {
+        guard isNotifyingLogins, Date().timeIntervalSince(sweptAt) > 3600 else { return }
+        sweptAt = Date()
+        await refreshAccounts(.all)
+    }
+
+    private func notifyLogins(at now: Date) {
+        guard isNotifyingLogins else { return }
+        let before = loginAlerts, due = loginAlerts.check(accounts, at: now)
+        for issue in LoginIssue.allCases {
+            let names = names(of: due.filter { $0.issue == issue }.map(\.account))
+            if !names.isEmpty { send(issue.label, names.joined(separator: "、")) }
+        }
+        if loginAlerts != before { UserDefaults.standard.set(try? JSONEncoder().encode(loginAlerts), forKey: "loginAlerts") }
+    }
 
     private func isAllowedToNotify() async -> Bool {
         (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false

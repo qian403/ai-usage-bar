@@ -18,7 +18,7 @@ private let pickerSpans: [DateSpan] = [.d3, .d7, .d30, .d90, .all]
 
 struct StatsView: View {
     @Environment(UsageModel.self) private var model
-    @State private var page: Page = .overview
+    private var page: Page { get { model.page } nonmutating set { model.page = newValue } }
     @State private var tool: String?
     @State private var span: DateSpan? = .d30
     @State private var from = Calendar.current.date(byAdding: .day, value: -29, to: .now)!

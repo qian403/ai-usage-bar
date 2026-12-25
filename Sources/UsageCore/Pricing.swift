@@ -1,6 +1,6 @@
 import Foundation
 
-/// ccusage 內建價格缺少的模型，用 LiteLLM 公開價格表補上。唯一的對外連線，每天最多一次。
+/// ccusage 內建價格缺少的模型，用 LiteLLM 公開價格表補上。每天最多下載一次。
 struct Pricing: Sendable {
     static let source = URL(string: "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json")!
     let directory: URL

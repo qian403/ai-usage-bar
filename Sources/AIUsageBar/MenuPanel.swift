@@ -22,12 +22,35 @@ struct MenuPanel: View {
                 if !quotas.isEmpty { Divider() }
                 TodaySection(rows: model.today, lifetime: model.snapshot.rows.total())
                 Divider()
+                notices
                 footer
             }
             .padding(16)
         }
         .frame(width: 340)
-        .task { await model.refreshAccounts(.panel) }
+        .task {
+            await model.refreshAccounts(.panel)
+            // 其他家較慢，分開查才不會拖住上面的數字。
+            await model.refreshAccounts(.all)
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        let issues = LoginIssue.allCases.filter { issue in model.accounts.contains { $0.loginIssue == issue } }
+        if !issues.isEmpty || !model.serviceEvents.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(model.serviceEvents) { ServiceEventRow(event: $0) }
+                ForEach(issues, id: \.self) { issue in
+                    LoginIssueRow(issue: issue, names: model.names(of: model.accounts.filter { $0.loginIssue == issue })) {
+                        model.closeFloatingPanel()
+                        model.page = .accounts
+                        NotificationCenter.default.post(name: AppDelegate.reopened, object: nil)
+                    }
+                }
+            }
+            .font(.callout)
+            Divider()
+        }
     }
 
     private var footer: some View {
