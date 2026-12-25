@@ -18,10 +18,12 @@ public struct Snapshot: Codable, Sendable {
     var codexOwners: [String: String]? = [:]
     /// 區間已依帳號分開；舊快取沒有這個值，要整份重算。
     var blocksPerAccount: Bool?
+    /// 已含 Codex 的區間；舊快取沒有。
+    var hasCodexBlocks: Bool?
 
     /// 正在使用的帳號：最近一次回應用的那個。
     public var activeClaudeAccount: String? { claudeActivity?.max { $0.value < $1.value }?.key }
-    public func currentBlock(at now: Date, account: String?) -> Block? { blocks.last { $0.account == account && $0.isCurrent(at: now) } }
+    public func currentBlock(at now: Date, account: String?) -> Block? { blocks.last { $0.account == account && $0.isCurrent(at: now) && (account != nil || $0.tool == nil) } }
 
     /// 以「天＋工具」為單位取代。舊紀錄可能被工具清掉而變少，這時保留先前讀到的；
     /// 近 7 天一律採用新值，因為進行中的 session 重新去重後本來就可能變少。
@@ -50,6 +52,8 @@ public actor UsageStore {
     private let pricing: Pricing
     private let archive: ClaudeArchive
     private var routes: RouteLog
+    /// 每個 Codex 帳號上次算出的區間，紀錄沒變就不重算。
+    private var codex: [CodexSplit.Part: [Block]] = [:]
     private var snapshot = Snapshot()
     private var cacheURL: URL { directory.appending(path: "usage.json") }
 
@@ -99,9 +103,9 @@ public actor UsageStore {
         }
 
         // 必須在定價之後讀，區間費用才會用到同一份價格。
-        try await readBlocks(all: rebuild || !priced.isEmpty || snapshot.blocksPerAccount != true)
+        try await readBlocks(all: rebuild || !priced.isEmpty || snapshot.blocksPerAccount != true || snapshot.hasCodexBlocks != true, repriced: !priced.isEmpty)
         readRecords(all: rebuild)
-        snapshot.codexLimits = CodexLimits.latest()
+        snapshot.codexLimits = CodexLimits.latest(.load(files: [:]))
         snapshot.codexOwners = sqliteRows(expand("~/.codex/state_5.sqlite"), "select rollout_path, creator_account_id from threads where creator_account_id is not null")
             .reduce(into: [:]) { $0[Codex.stem($1[0])] = $1[1] }
         (snapshot.engine, snapshot.timeZone, snapshot.lastDay) = (Self.engineVersion, TimeZone.current.identifier, today)
@@ -135,7 +139,7 @@ public actor UsageStore {
         }
     }
 
-    private func readBlocks(all: Bool) async throws {
+    private func readBlocks(all: Bool, repriced: Bool = false) async throws {
         // 多讀幾天再只取最近兩天，區間的起點才不會因為前文被截掉而改變。
         let now = Date(), day: TimeInterval = 86_400
         let attribution = try await attribution()
@@ -143,9 +147,24 @@ public actor UsageStore {
                                           since: all ? nil : now - 8 * day, attribution: attribution)
         var blocks: [Block] = []
         for part in parts { blocks += try await engine.blocks(part) }
+        if repriced { codex = [:] }
+        blocks += try await codexBlocks(since: all ? nil : now - 8 * day)
         snapshot.merge(blocks: blocks, since: all ? nil : now - 2 * day)
-        if all { snapshot.blocksPerAccount = true }
+        if all { (snapshot.blocksPerAccount, snapshot.hasCodexBlocks) = (true, true) }
         for part in parts { if let account = part.account { snapshot.claudeActivity = (snapshot.claudeActivity ?? [:]).merging([account: part.lastActivity]) { max($0, $1) } } }
+    }
+
+    private func codexBlocks(since: Date?) async throws -> [Block] {
+        let files = CodexAttribution.files()
+        let parts = CodexSplit.parts(files, since: since, attribution: .load(files: files)), root = directory.appending(path: "codex-accounts")
+        try? FileManager.default.removeItem(at: root)
+        codex = codex.filter { parts.contains($0.key) }
+        for (index, part) in parts.enumerated() where codex[part] == nil {
+            let folder = root.appending(path: "\(index)")
+            try CodexSplit.link(part, to: folder)
+            codex[part] = try await engine.blocks(part, root: folder)
+        }
+        return codex.values.flatMap(\.self)
     }
 
     private func attribution() async throws -> ClaudeAttribution {

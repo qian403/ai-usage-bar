@@ -407,7 +407,7 @@ private func row(_ day: String, _ tool: String = "claude", _ session: String = "
     @Test func evidenceOrder() {
         let attribution = ClaudeAttribution(profiles: [work, home], routed: ["m1": "b@example.com", "m2": "", "m3": "A@example.com · acme", "m4": "c@example.com"])
         #expect(attribution.owner(id: "m1", recorded: a) == .account(home.key)) // 閘道紀錄優先於登入的帳號
-        #expect(attribution.owner(id: "m2", recorded: a) == .notClaude)
+        #expect(attribution.owner(id: "m2", recorded: a) == .other)
         #expect(attribution.owner(id: "m3", recorded: nil) == .account(work.key))
         #expect(attribution.owner(id: "m4", recorded: nil) == .account("claude|c@example.com|"))
         #expect(attribution.owner(id: "x", recorded: b) == .account(home.key))

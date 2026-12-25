@@ -12,8 +12,8 @@ struct ClaudeAttribution {
     enum Owner: Hashable {
         case account(String)
         case unknown
-        /// 閘道把請求轉給了別家供應商，和 Claude 帳號的額度無關。
-        case notClaude
+        /// 閘道把請求轉給了別家供應商，和這一家帳號的額度無關。
+        case other
     }
 
     /// 精簡副本裡代表「經過閘道」的標記。
@@ -26,7 +26,7 @@ struct ClaudeAttribution {
     init(profiles: [ClaudeProfile], routed: [String: String] = [:]) { (self.profiles, self.routed) = (profiles, routed) }
 
     func owner(id: String?, recorded: String?) -> Owner {
-        if let id, let route = routed[id] { return route.isEmpty ? .notClaude : owner(route: route) }
+        if let id, let route = routed[id] { return route.isEmpty ? .other : owner(route: route) }
         guard recorded != Self.gateway else { return .unknown }
         if let recorded {
             // 同一個人在不同組織的帳號 UUID 相同，額度卻是分開的；舊紀錄沒有組織，分不出來就不猜。
@@ -144,7 +144,7 @@ struct ClaudeSplit {
                 switch attribution.owner(id: (json["message"] as? [String: Any])?["id"] as? String, recorded: json["account"] as? String) {
                 case .account(let key): account = key
                 case .unknown: account = nil
-                case .notClaude: return
+                case .other: return
                 }
                 var output = outputs[account] ?? (Data(), .distantPast)
                 output.0 += line + [UInt8(ascii: "\n")]

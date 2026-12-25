@@ -25,6 +25,7 @@ public struct ToolQuota: Hashable, Sendable, Identifiable {
     /// 知道讀數屬於哪個組織時才有，只能給同組織的帳號用。
     var organizationID: String?
     public var id: String { tool }
+    public var isForOneAccount: Bool { organizationID != nil }
 
     public init(tool: String, source: QuotaSource, updatedAt: Date, windows: [Meter]) {
         self.init(tool: tool, source: source, updatedAt: updatedAt, windows: windows, organizationID: nil)
@@ -80,7 +81,7 @@ public struct LocalQuotas: Sendable {
         let claudeDate = modified(URL(filePath: Self.claudeFile.path)), orcaDate = modified(URL(filePath: Self.orcaFile.path))
         if claude?.date != claudeDate { claude = (claudeDate, (try? Data(contentsOf: Self.claudeFile)).flatMap(ClaudeSnapshot.parse)) }
         if orca?.date != orcaDate { orca = (orcaDate, (try? Data(contentsOf: Self.orcaFile)).map { OrcaQuota.parse($0) } ?? []) }
-        return [claude?.quota, CodexLimits.quota(codex)].compactMap(\.self) + (orca?.quotas ?? [])
+        return [claude?.quota].compactMap(\.self) + CodexLimits.quotas(codex) + (orca?.quotas ?? [])
     }
 }
 
@@ -114,11 +115,12 @@ enum ClaudeSnapshot {
 }
 
 extension CodexLimits {
-    static func quota(_ limits: [RateLimit]) -> ToolQuota? {
-        guard let updated = limits.map(\.observedAt).max() else { return nil }
-        return ToolQuota(tool: "codex", source: .snapshot("Codex"), updatedAt: updated, windows: limits.compactMap {
-            Meter($0.windowMinutes == 10080 ? "每週" : "\($0.windowMinutes / 60)h", used: $0.usedPercent, resetsAt: $0.resetsAt)
-        })
+    static func quotas(_ limits: [RateLimit]) -> [ToolQuota] {
+        Dictionary(grouping: limits, by: \.organizationID).map { organization, limits in
+            ToolQuota(tool: "codex", source: .snapshot("Codex"), updatedAt: limits.map(\.observedAt).max()!, windows: limits.compactMap {
+                Meter($0.windowMinutes == 10080 ? "每週" : "\($0.windowMinutes / 60)h", used: $0.usedPercent, resetsAt: $0.resetsAt)
+            }, organizationID: organization)
+        }
     }
 }
 

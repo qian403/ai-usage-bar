@@ -62,9 +62,9 @@ public struct Status: Codable, Equatable, Sendable {
             return Self.short(item.name) + " " + parts.joined(separator: "・") + (isFresh && age > 3600 ? "（\(shortDuration(age)) 前）" : "")
         }.joined(separator: " | ")
     }
-    /// 除了呼叫的 Claude Code 工作階段所用的帳號以外，全部列出。
+    /// 除了呼叫的 Claude Code 或 Codex 工作階段所用的帳號以外，全部列出。
     /// 判斷不出是哪個帳號時，改為略過 app 認定正在使用的帳號。
-    public func othersLine(environment: [String: String], at now: Date) -> String { line(excluding: CurrentClaude.owner(environment: environment), at: now) }
+    public func othersLine(environment: [String: String], at now: Date) -> String { line(excluding: CurrentCodex.owner(environment: environment) ?? CurrentClaude.owner(environment: environment), at: now) }
 
     func line(excluding owner: ClaudeAttribution.Owner, at now: Date) -> String {
         var others = self
@@ -72,7 +72,7 @@ public struct Status: Codable, Equatable, Sendable {
             switch owner {
             case .account(let key): item.id == Self.id(key)
             case .unknown: item.isActive
-            case .notClaude: false
+            case .other: false
             }
         }
         return others.line(all: true, at: now)

@@ -245,7 +245,7 @@ private func block(_ account: String?, _ start: String, cost: Double) -> Block {
         var starting: [Int: Int] = [:]
         for hour in 70...150 { let sum = real.filter { $0.key >= hour && $0.key < hour + 24 }.values.reduce(0, +); if sum > 0 { starting[hour] = sum } }
         #expect(HourMath.hourly(starting, through: 150) == real)
-        #expect(HourMath.hourly([:], through: 150).isEmpty)
+        #expect(HourMath.hourly([Int: Int](), through: 150).isEmpty)
     }
     @Test func heatmap() {
         let taipei = TimeZone(identifier: "Asia/Taipei")!

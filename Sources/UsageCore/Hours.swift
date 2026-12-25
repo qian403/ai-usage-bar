@@ -28,9 +28,9 @@ enum HourMath {
         Int(Day.date(day, TimeZone(identifier: "UTC")!).timeIntervalSince1970 / 3600) - offset
     }
     /// `starting[h]` 是從 h 開始那 24 小時的量，換算成每小時的量。
-    static func hourly(_ starting: [Int: Int], through now: Int) -> [Int: Int] {
+    static func hourly<Value: SignedNumeric & Comparable>(_ starting: [Int: Value], through now: Int) -> [Int: Value] {
         guard let first = starting.keys.min() else { return [:] }
-        var after: [Int: Int] = [:], result: [Int: Int] = [:]
+        var after: [Int: Value] = [:], result: [Int: Value] = [:]
         for hour in stride(from: now, through: first, by: -1) {
             after[hour] = (starting[hour] ?? 0) + (after[hour + 24] ?? 0)
             let value = after[hour]! - (after[hour + 1] ?? 0)

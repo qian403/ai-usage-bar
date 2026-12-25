@@ -7,6 +7,7 @@ struct Login: Sendable {
     var provider: Provider
     var token: Secret
     var accountID: String?
+    var userID: String?
     var identity: String?
     var organization: String?
     var organizationID: String?
@@ -14,6 +15,7 @@ struct Login: Sendable {
     var expires: Date?
     var origin: String
 
+    var accountKey: String { Account.key(provider, identity: identity, organizationID: organizationID, fallback: origin) }
     func isExpired(at now: Date) -> Bool { expires.map { $0 <= now } ?? false }
 }
 
@@ -22,8 +24,7 @@ enum LoginFiles {
         func json(_ path: String) -> [String: Any] {
             (try? Data(contentsOf: URL(filePath: expand(path)))).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
         }
-        let codex = [("Codex", "~/.codex/auth.json"), ("Codex OAuth", "~/.codex-oauth/auth.json"),
-                     ("Orca", "~/Library/Application Support/orca/codex-runtime-home/home/auth.json")].compactMap { Self.codex(json($1), origin: $0) }
+        let codex = CodexHome.all().compactMap { CodexHome.login($0.path, origin: $0.origin) }
         let shared = [("OpenCode", "~/.local/share/opencode/auth.json"), ("Kilo", "~/.local/share/kilo/auth.json"), ("pi", "~/.pi/agent/auth.json")]
             .flatMap { openCode(json($1), origin: $0) }
         return codex + shared + [cursor()].compactMap(\.self)
@@ -32,7 +33,7 @@ enum LoginFiles {
     static func codex(_ json: [String: Any], origin: String) -> Login? {
         guard let tokens = json["tokens"] as? [String: Any], let raw = tokens["access_token"] as? String, let token = Secret(raw) else { return nil }
         let claims = jwtClaims(raw), auth = claims["https://api.openai.com/auth"] as? [String: Any], id = tokens["account_id"] as? String
-        return Login(provider: .codex, token: token, accountID: id,
+        return Login(provider: .codex, token: token, accountID: id, userID: auth?["chatgpt_user_id"] as? String,
                      identity: (claims["https://api.openai.com/profile"] as? [String: Any])?["email"] as? String
                          ?? jwtClaims(tokens["id_token"] as? String ?? "")["email"] as? String, organizationID: id,
                      plan: (auth?["chatgpt_plan_type"] as? String)?.capitalized, expires: jwtExpiry(claims), origin: origin)

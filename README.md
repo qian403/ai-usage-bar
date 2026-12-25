@@ -30,6 +30,8 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 2. 沒有安裝 magpie、用的是其他閘道，或沒有經過閘道時，看 `CLAUDE_CONFIG_DIR` 裡的 `.claude.json`；沒有設定就看 `~/.claude.json`。
 3. 都判斷不出來時，略過 app 認定正在使用的帳號。
 
+在 Codex 執行的指令裡（有 `CODEX_THREAD_ID`），改看該工作階段記錄的帳號，其次是 `CODEX_HOME`（預設 `~/.codex`）登入的帳號；使用自訂供應商時全部列出。
+
 ## 小工具
 
 桌面與通知中心的「額度」小工具：小尺寸顯示目前帳號，中尺寸最多四個帳號，各有 5h、每週的已用百分比與多久後重置。讀數超過一小時會變淡並標出時間；已過重置時間的顯示 `—`。沒有 5h 與每週額度的帳號不列入；Antigravity 依模型分開計算，顯示用得最多的那個。
@@ -46,6 +48,7 @@ app 會把各帳號的額度寫到 `~/Library/Application Support/AIUsageBar/sta
 - `ToolAdapter`（`Sources/UsageCore/Adapters.swift`）：每個工具一個，說明資料位置、session 屬於哪個專案。ccusage 不支援的 VS Code Chat 在這裡自行解析。
 - `ClaudeArchive`：Claude Code 紀錄的精簡副本，只有用量欄位。Claude Code 會把同一則回應寫進多個 session 檔，直接用 ccusage 會重複計算；副本統一了 id 才交給 ccusage，所以有些日子會比 `ccusage daily` 低。副本也保留已被刪除的 session 的用量。
 - `ClaudeAttribution`：5 小時區間依帳號分開計算。設定資料夾分不出帳號（多個資料夾可能共用同一份紀錄），所以看每一則回應的證據：先看 magpie 閘道的請求紀錄（有安裝才讀），再看 Claude Code 自己寫的帳號與組織 UUID，經過其他閘道但沿用 Claude 登入的也算；這台 Mac 只登入過一個帳號時歸給它；都沒有就標「無法歸屬」。
+- `CodexAttribution`：Codex 的 5h 區間也依帳號分開。看 Codex 建立工作階段時寫下的帳號 ID（`state_5.sqlite` 或紀錄檔第一行，2026 年 9 月以後才有），不看資料夾，因為 Orca 會把各帳號的紀錄都複製到 `~/.codex`。較早的紀錄在只出現過一個帳號時歸給它；經過自訂供應商的一律「無法歸屬」。ccusage 沒有 Codex 的區間報表，所以由每小時用量依同樣規則組成。有些 ChatGPT 方案只有每週額度，這時區間只代表用量，不對應額度。
 - 每小時用量：用 24 個固定時區各跑一次 ccusage 日報，相減得到，去重規則因此和其他畫面相同。OpenCode 資料庫太大，直接查詢後按當天總量縮放。
 - 每日熱力圖：最近 53 週。選了帳號時只看 Claude，費用依該帳號當天的 token 比例分攤。顏色以第 95 百分位為最深，單一極端的日子才不會蓋過其他天。
 - 總覽版面：`OverviewLayout` 存在 app 的偏好設定，不認得的卡片會略過，其他照常。新增一種卡片：在 `CardKind` 加一個 case，再到 `OverviewCardView` 接上畫面。

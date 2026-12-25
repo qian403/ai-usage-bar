@@ -36,7 +36,7 @@ public struct UsageRow: Codable, Hashable, Sendable {
     }
 }
 
-/// Claude Code 的 5 小時計費區間。
+/// 5 小時計費區間。
 public struct Block: Codable, Hashable, Sendable, Identifiable {
     public struct BurnRate: Codable, Hashable, Sendable { public var costPerHour: Double; public var tokensPerMinute: Double }
     public struct Projection: Codable, Hashable, Sendable { public var totalCost: Double; public var totalTokens: Int }
@@ -51,6 +51,8 @@ public struct Block: Codable, Hashable, Sendable, Identifiable {
     public var projection: Projection?
     /// 帳號代號，和 `Account.id` 相同；nil 是無法歸屬。
     public var account: String?
+    /// nil 是 Claude。
+    public var tool: String?
 
     public func isCurrent(at now: Date) -> Bool { isActive && !isGap && endTime > now }
     public func elapsedFraction(at now: Date) -> Double {

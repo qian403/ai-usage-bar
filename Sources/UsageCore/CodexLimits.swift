@@ -6,21 +6,30 @@ public struct RateLimit: Codable, Hashable, Sendable, Identifiable {
     public var usedPercent: Double
     public var resetsAt: Date
     public var observedAt: Date
-    public var id: Int { windowMinutes }
+    /// 屬於預設登入以外的帳號時才有。
+    var organizationID: String?
+    public var id: String { "\(organizationID ?? "")|\(windowMinutes)" }
 }
 
 enum CodexLimits {
-    static func latest() -> [RateLimit] {
+    /// 每個帳號最近一次的讀數。`~/.codex` 可能混有好幾個帳號的紀錄。
+    static func latest(_ attribution: CodexAttribution) -> [RateLimit] {
+        let primary = attribution.logins.first { $0.origin == "Codex" }?.accountID
+        var found: [String?: [RateLimit]] = [:]
         let recent = files(in: "~/.codex/sessions", extension: "jsonl").map { ($0, modified($0)) }
-            .sorted { $0.1 > $1.1 }.prefix(10)
+            .sorted { $0.1 > $1.1 }.prefix(20)
         for (url, _) in recent {
+            let owner = (attribution.threads[Codex.stem(url.path)] ?? CodexAttribution.header(url))?.accountID, account = owner == primary ? nil : owner
+            if found[account] != nil { continue }
             guard let handle = try? FileHandle(forReadingFrom: url) else { continue }
             defer { try? handle.close() }
             let size = (try? handle.seekToEnd()) ?? 0
             try? handle.seek(toOffset: size > 1 << 20 ? size - 1 << 20 : 0)
-            if let data = try? handle.readToEnd(), let limits = parse(data) { return limits }
+            if let data = try? handle.readToEnd(), let limits = parse(data) {
+                found[account] = limits.map { var limit = $0; limit.organizationID = account; return limit }
+            }
         }
-        return []
+        return found.values.flatMap(\.self)
     }
 
     static func parse(_ data: Data) -> [RateLimit]? {

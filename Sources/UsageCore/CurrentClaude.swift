@@ -10,7 +10,7 @@ enum CurrentClaude {
            let session = value("CLAUDE_CODE_SESSION_ID"),
            let data = try? Data(contentsOf: URL(filePath: home + "/.config/magpie/affinity.json")),
            let who = route(data, session: session) {
-            guard who.hasPrefix("claude@") else { return .notClaude }
+            guard who.hasPrefix("claude@") else { return .other }
             return ClaudeAttribution(profiles: Array(ClaudeProfile.all(home: home).values)).owner(route: String(who.dropFirst("claude@".count)))
         }
         let profile = ClaudeProfile.load(folder: value("CLAUDE_CONFIG_DIR"), origin: "", home: home)

@@ -51,6 +51,10 @@ struct StatsView: View {
         span?.bounds(at: .now) ?? (Day.key(from), Day.key(through))
     }
 
+    /// 只有這兩個工具有 5h 區間；在別頁選了其他工具時顯示全部。
+    private let blockTools = ["claude", "codex"]
+    private var blockTool: Binding<String?> { Binding { tool.flatMap { blockTools.contains($0) ? $0 : nil } } set: { tool = $0 } }
+
     private var dates: String {
         let style = Date.FormatStyle.dateTime.year().month(.twoDigits).day(.twoDigits).locale(.taiwan)
         return "\(from.formatted(style)) – \(through.formatted(style))"
@@ -70,7 +74,7 @@ struct StatsView: View {
         case .efficiency: EfficiencyPage(from: bounds.0, through: bounds.1, tool: tool)
         case .sessions: SummaryTable(items: rows.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: "工作階段", isSession: true)
         case .blocks: BlocksPage(blocks: model.snapshot.blocks.filter {
-            let day = Day.key($0.startTime); return day >= bounds.0 && day <= bounds.1
+            let day = Day.key($0.startTime); return day >= bounds.0 && day <= bounds.1 && (blockTool.wrappedValue == nil || $0.tool ?? "claude" == blockTool.wrappedValue)
         })
         case .accounts: AccountsPage()
         case .sources: SourcesPage(rows: model.snapshot.rows)
@@ -95,12 +99,10 @@ struct StatsView: View {
     @ToolbarContentBuilder private var filters: some ToolbarContent {
         if page != .sources && page != .accounts && page != .overview {
             ToolbarItemGroup {
-                if page != .blocks {
-                    Picker("工具", selection: $tool) {
-                        Text("全部工具").tag(String?.none)
-                        Divider()
-                        ForEach(model.snapshot.rows.byTool()) { Text($0.label).tag(Optional($0.id)) }
-                    }
+                Picker("工具", selection: page == .blocks ? blockTool : $tool) {
+                    Text("全部工具").tag(String?.none)
+                    Divider()
+                    ForEach(model.snapshot.rows.byTool().filter { page != .blocks || blockTools.contains($0.id) }) { Text($0.label).tag(Optional($0.id)) }
                 }
                 Picker("日期範圍", selection: $span) {
                     ForEach(pickerSpans, id: \.self) { Text($0.label).tag(Optional($0)) }
@@ -379,6 +381,7 @@ private struct BlocksPage: View {
                         Text(model.accountTitle(block.account)).lineLimit(1).truncationMode(.middle)
                     }
                 }.width(min: 150, ideal: 180)
+                TableColumn("工具") { Text(toolName($0.tool ?? "claude")) }.width(min: 80)
                 TableColumn("開始") { block in
                     HStack {
                         Text(block.startTime, format: .stamp).monospacedDigit()

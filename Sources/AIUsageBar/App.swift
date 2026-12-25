@@ -137,7 +137,7 @@ final class UsageModel {
         let local = localQuotas.read(codex: snapshot.codexLimits), now = Date()
         let resolved = ToolQuota.resolve(rawAccounts.liveQuotas + local, at: now)
         if resolved != quotas { quotas = resolved }
-        let filled = rawAccounts.filling(from: ToolQuota.resolve(local, at: now) + localQuotas.readDesktop().current(at: now))
+        let filled = rawAccounts.filling(from: ToolQuota.resolve(local, at: now) + (local.filter(\.isForOneAccount) + localQuotas.readDesktop()).current(at: now))
         if filled != accounts { accounts = filled }
         let title = title(at: now)
         if title != menuTitle { menuTitle = title }
@@ -199,7 +199,8 @@ final class UsageModel {
     func accountTitle(_ id: String?) -> String {
         guard let id else { return "無法歸屬" }
         if let account = accounts.first(where: { $0.id == id }) { return title(of: account) }
-        return isPrivate ? "Claude" : id.split(separator: "|").dropFirst().first.map(String.init) ?? "Claude"
+        let parts = id.split(separator: "|").map(String.init), name = Provider(rawValue: parts[0])?.name ?? parts[0]
+        return !isPrivate && parts.count > 1 && parts[1].contains("@") ? parts[1] : name
     }
 
     func hidingNames(_ projects: [Summary]) -> [Summary] {

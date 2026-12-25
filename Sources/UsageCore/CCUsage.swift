@@ -6,12 +6,13 @@ struct CCUsage: Sendable {
     let config: URL
     let claudeRoot: URL
 
-    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil, zone: String? = nil, only: Set<String>? = nil) async throws -> Data {
+    func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil, codexHome: URL? = nil, zone: String? = nil, only: Set<String>? = nil) async throws -> Data {
         // LOG_LEVEL=0 時 stderr 只有一行錯誤，不會塞滿 pipe。
         try await runTool(binary, arguments + ["--json", "--offline", "--timezone", zone ?? TimeZone.current.identifier, "--config", config.path],
                           environment: ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
                                         "CLAUDE_CONFIG_DIR": (claudeRoot ?? self.claudeRoot).path,
-                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"].merging(Self.disabling(only)) { $1 },
+                                        "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"].merging(Self.disabling(only)) { $1 }
+                              .merging(codexHome.map { ["CODEX_HOME": $0.path] } ?? [:]) { $1 },
                           background: background)
     }
 
@@ -48,6 +49,33 @@ struct CCUsage: Sendable {
             block.id = "\(part.account ?? "")|\($0.id)"
             return block
         }
+    }
+
+    /// 一個 Codex 帳號的區間，由各時區的日報換算出每小時的用量再組成。
+    func blocks(_ part: CodexSplit.Part, root: URL) async throws -> [Block] {
+        struct Report: Decodable {
+            struct Row: Decodable { let date: String; let totalTokens: Int; let costUSD: Double }
+            let daily: [Row]
+        }
+        let now = Date()
+        var tokens: [Int: Int] = [:], costs: [Int: Double] = [:]
+        try await withThrowingTaskGroup(of: (Int, [Report.Row]).self) { group in
+            var pending = HourMath.offsets.makeIterator()
+            func next() {
+                guard let offset = pending.next() else { return }
+                group.addTask { (offset, try JSONDecoder().decode(Report.self, from: await run(["codex", "daily"], codexHome: root, zone: HourMath.zone(offset))).daily) }
+            }
+            for _ in 0..<4 { next() }
+            while let (offset, rows) = try await group.next() {
+                for row in rows {
+                    let hour = HourMath.hour(day: row.date, offset: offset)
+                    (tokens[hour], costs[hour]) = (row.totalTokens, row.costUSD)
+                }
+                next()
+            }
+        }
+        let through = Int(now.timeIntervalSince1970 / 3600)
+        return CodexSplit.blocks(tokens: HourMath.hourly(tokens, through: through), costs: HourMath.hourly(costs, through: through), account: part.account, at: now)
     }
 
     /// 每個工具從各整點起算 24 小時的 token 數。OpenCode 的資料庫太大，另外處理。
