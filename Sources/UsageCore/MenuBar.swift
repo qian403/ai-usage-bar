@@ -1,5 +1,46 @@
 import Foundation
 
+// MARK: 選單列的圖示
+
+public struct MenuIcon: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case symbol
+        /// 自己匯入的圖片。
+        case image
+        /// 最緊的額度畫成圓環。
+        case quota
+    }
+    public static let standardSymbol = "gauge.with.dots.needle.50percent"
+    public static let symbols = [standardSymbol, "chart.bar.fill", "chart.pie.fill", "chart.line.uptrend.xyaxis", "hourglass", "bolt.fill",
+                                 "sparkles", "brain", "terminal", "cpu", "circle.hexagongrid.fill"]
+
+    public var isShown = true
+    public var kind = Kind.symbol
+    public var symbol = standardSymbol
+    /// 匯入的圖片只取形狀，顏色跟著選單列。
+    public var isTemplate = true
+    public init() {}
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isShown = (try? c.decode(Bool.self, forKey: .isShown)) ?? true
+        kind = (try? c.decode(Kind.self, forKey: .kind)) ?? .symbol
+        symbol = (try? c.decode(String.self, forKey: .symbol)) ?? Self.standardSymbol
+        isTemplate = (try? c.decode(Bool.self, forKey: .isTemplate)) ?? true
+    }
+
+    private static let key = "menuIcon"
+    public static func load(from defaults: UserDefaults) -> MenuIcon { defaults.decoded(key) ?? MenuIcon() }
+    public func save(to defaults: UserDefaults) { defaults.encode(self, Self.key) }
+
+    /// 沒有文字時一定有圖示，否則選單列上什麼都沒有，也點不到。
+    public func isShown(besides title: String) -> Bool { isShown || title.isEmpty }
+    public func isShown(besides text: MenuText) -> Bool { isShown || !text.hasContent }
+    /// 圓環要用到、但背景平常不查的供應商。
+    public func extraProviders(besides text: MenuText) -> Set<Provider> {
+        kind == .quota && isShown(besides: text) ? MenuText.beyondBackground(Provider.allCases) : []
+    }
+}
+
 // MARK: 選單列圖示旁的文字
 
 /// 選單列文字裡的一項。
@@ -56,6 +97,8 @@ public struct MenuText: Codable, Hashable, Sendable {
     public static func load(from defaults: UserDefaults) -> MenuText { defaults.decoded(key) ?? MenuText() }
     public func save(to defaults: UserDefaults) { defaults.encode(self, Self.key) }
 
+    public var hasContent: Bool { isShown && !items.isEmpty }
+
     /// 顯示的數字是從本機紀錄算的，看不到畫面時也要讀得勤一點。
     public func readsUsage(hasCurrentQuota: Bool) -> Bool {
         isShown && items.contains { [.cost, .tokens].contains($0.kind) || $0.kind == .current && !hasCurrentQuota }
@@ -63,11 +106,12 @@ public struct MenuText: Codable, Hashable, Sendable {
     /// 背景平常不查、但這裡有顯示的供應商。
     public var extraProviders: Set<Provider> {
         guard isShown else { return [] }
-        return items.reduce(into: Set<Provider>()) { found, item in
+        return Self.beyondBackground(items.reduce(into: Set<Provider>()) { found, item in
             if item.kind == .tightest { found.formUnion(Provider.allCases) }
             if item.kind == .quota, let provider = item.account?.split(separator: "|").first.flatMap({ Provider(rawValue: String($0)) }) { found.insert(provider) }
-        }.filter { !AccountStore.Scope.background.includes($0) }
+        })
     }
+    static func beyondBackground(_ providers: some Sequence<Provider>) -> Set<Provider> { Set(providers.filter { !AccountStore.Scope.background.includes($0) }) }
 
     /// `part` 只會問到有顯示的項目，沒有資料時回傳 nil。
     public func text(limit: Int = 44, part: (MenuItem) -> MenuPart?) -> String {

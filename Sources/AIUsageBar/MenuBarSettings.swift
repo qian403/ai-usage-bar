@@ -1,14 +1,18 @@
 import SwiftUI
 import UsageCore
 
-/// 設定頁的「選單列」：圖示旁的文字。
+/// 設定頁的「選單列」：圖示與旁邊的文字。
 struct MenuTextSection: View {
     @Environment(UsageModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
         Section(loc("Menu bar")) {
-            Toggle(loc("Text next to the icon"), isOn: $model.menuText.isShown)
+            // 沒有文字時圖示一定在，所以關不掉。
+            Toggle(loc("Icon"), isOn: Binding(get: { model.menuIcon.isShown(besides: model.menuText) }, set: { model.menuIcon.isShown = $0 }))
+                .disabled(!model.menuText.hasContent)
+            if model.menuIcon.isShown(besides: model.menuText) { MenuIconPicker() }
+            Toggle(loc("Text"), isOn: $model.menuText.isShown)
             if model.menuText.isShown {
                 if !model.menuText.items.isEmpty {
                     ReorderList(items: $model.menuText.items) { $item in
@@ -18,12 +22,11 @@ struct MenuTextSection: View {
                             .labelStyle(.iconOnly).buttonStyle(.borderless).help(loc("Remove"))
                     }
                 }
-                HStack {
-                    Menu(loc("Add item"), systemImage: "plus") { choices }.menuStyle(.button).buttonStyle(.borderless).fixedSize()
-                    Spacer()
-                    Button(loc("Restore defaults")) { model.menuText = MenuText() }.buttonStyle(.borderless).disabled(model.menuText == MenuText())
-                }
+                Menu(loc("Add item"), systemImage: "plus") { choices }.menuStyle(.button).buttonStyle(.borderless).fixedSize()
             }
+            Button(loc("Restore defaults")) { (model.menuIcon, model.menuText) = (MenuIcon(), MenuText()) }.buttonStyle(.borderless)
+                .disabled(model.menuIcon == MenuIcon() && model.menuText == MenuText())
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 

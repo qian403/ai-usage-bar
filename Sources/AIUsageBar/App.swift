@@ -1,3 +1,4 @@
+import MenuIcons
 import SwiftUI
 import UsageCore
 import UserNotifications
@@ -12,7 +13,7 @@ struct AIUsageBarApp: App {
         MenuBarExtra {
             MenuPanel().environment(model).localized(model.language)
         } label: {
-            MenuLabel(title: model.menuTitle).onAppear { model.registerShortcut() }
+            MenuLabel(title: model.menuTitle, icon: model.menuIcon, image: model.menuImage, percent: model.menuPercent).onAppear { model.registerShortcut() }
         }
         .menuBarExtraStyle(.window)
 
@@ -54,9 +55,15 @@ private struct SettingsCommand: View {
 private struct MenuLabel: View {
     @Environment(\.openWindow) private var openWindow
     let title: String
+    let icon: MenuIcon
+    let image: Data?
+    let percent: Int?
     var body: some View {
         HStack {
-            Image(systemName: "gauge.with.dots.needle.50percent").accessibilityLabel("AI Usage Bar")
+            if icon.isShown(besides: title) {
+                MenuIconView(icon: icon, image: image, percent: percent)
+                    .accessibilityLabel("AI Usage Bar").accessibilityValue(icon.kind == .quota ? percent.map { "\($0)%" } ?? "—" : "")
+            }
             if !title.isEmpty { Text(title) }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.reopened)) { _ in
@@ -107,6 +114,16 @@ final class UsageModel {
             plan()
         }
     }
+    var menuIcon = MenuIcon.load(from: .standard) {
+        didSet {
+            menuIcon.save(to: .standard)
+            updateTitle()
+        }
+    }
+    /// 匯入過的圖示，已經縮好。
+    private(set) var menuImage = try? Data(contentsOf: UsageModel.menuImageFile)
+    /// 圓環圖示的百分比，沒有用到時是 nil。
+    private(set) var menuPercent: Int?
     var panelLayout = PanelLayout.load(from: .standard) { didSet { panelLayout.save(to: .standard) } }
     /// 介面語言；nil 是跟隨系統。
     var language = UserDefaults.standard.string(forKey: "language") {
@@ -318,6 +335,28 @@ final class UsageModel {
         }
     }
 
+    // MARK: 選單列圖示
+
+    private nonisolated static let menuImageFile = URL.applicationSupportDirectory.appending(path: "AIUsageBar/menu-icon.png")
+
+    func importMenuImage(from url: URL) async throws(MenuImage.Failure) {
+        let result = await Task.detached { Result { () throws(MenuImage.Failure) in
+            let image = try MenuImage(contentsOf: url)
+            try image.write(to: Self.menuImageFile)
+            return image
+        } }.value
+        let image = try result.get()
+        menuImage = image.png
+        var icon = menuIcon
+        (icon.kind, icon.isTemplate) = (.image, image.suitsTemplate)
+        menuIcon = icon
+    }
+    func removeMenuImage() {
+        try? FileManager.default.removeItem(at: Self.menuImageFile)
+        menuImage = nil
+        if menuIcon.kind == .image { menuIcon.kind = .symbol }
+    }
+
     // MARK: 視窗
 
     /// 打開統計視窗；沒有指定頁面就留在原本那頁。
@@ -498,7 +537,7 @@ final class UsageModel {
 
     /// 背景平常只查 Claude 和 Codex；開了登入通知，或選單列有顯示其他家，才每小時看一次。
     private func sweepLogins() async {
-        let extra = cadence.isAway ? [] : menuText.extraProviders
+        let extra = cadence.isAway ? [] : menuText.extraProviders.union(menuIcon.extraProviders(besides: menuText))
         guard isNotifyingLogins || !extra.isEmpty, Date().timeIntervalSince(sweptAt) > 3600 else { return }
         sweptAt = Date()
         let scope: AccountStore.Scope = isNotifyingLogins ? .all : .only(extra)
@@ -573,6 +612,7 @@ final class UsageModel {
     private func updateTitle(at now: Date = .now) {
         lazy var claude = panelQuotas(at: now).first { $0.tool == "claude" && !$0.isStale(at: now) }
         lazy var total = today.total()
+        lazy var tightest = accounts.tightest(at: now)
         lazy var names = accounts.menuNames(custom: accountNames, isPrivate: isPrivate)
         let title = menuText.text { item in
             switch item.kind {
@@ -581,7 +621,7 @@ final class UsageModel {
                 return MenuPart((snapshot.currentBlock(at: now, account: activeClaude?.id)?.costUSD ?? total.cost).money)
             case .cost: return MenuPart(total.cost.money)
             case .tokens: return MenuPart("\(total.total.compact) tokens")
-            case .tightest: return accounts.tightest(at: now).map { MenuPart($0.meter, name: names[$0.account.id]) }
+            case .tightest: return tightest.map { MenuPart($0.meter, name: names[$0.account.id]) }
             case .quota:
                 guard let id = item.account, let name = item.meter else { return nil }
                 if id == OverviewCard.activeAccount { return claude?.windows.first { $0.name == name }.map { MenuPart($0) } }
@@ -590,6 +630,8 @@ final class UsageModel {
             }
         }
         if title != menuTitle { menuTitle = title }
+        let percent = menuIcon.kind == .quota && menuIcon.isShown(besides: title) ? tightest.map { Int($0.meter.usedPercent.rounded()) } : nil
+        if percent != menuPercent { menuPercent = percent }
     }
 
     func refreshAccounts(_ scope: AccountStore.Scope, manual: Bool = false) async {
