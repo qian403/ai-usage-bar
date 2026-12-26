@@ -41,10 +41,13 @@ public enum RepoLocator {
         return (main as NSString).lastPathComponent == ".git" ? (main as NSString).deletingLastPathComponent : main
     }
 
+    // 每次更新都要比對上百個路徑，只編譯一次。編譯後不會再變，可以跨執行緒使用。
+    nonisolated(unsafe) private static let named = /\/(?:orca\/workspaces|\.cursor\/worktrees)\/([^\/]+)\/[^\/]+/
+    nonisolated(unsafe) private static let numbered = /\/\.codex\/worktrees\/[^\/]+\/([^\/]+)/
     /// Orca、Cursor：`…/<repo>/<worktree>`；Codex：`~/.codex/worktrees/<id>/<repo>`。
     static func worktreeRepo(_ path: String) -> String? {
-        if let match = path.firstMatch(of: /\/(?:orca\/workspaces|\.cursor\/worktrees)\/([^\/]+)\/[^\/]+/) { return String(match.1) }
-        return path.firstMatch(of: /\/\.codex\/worktrees\/[^\/]+\/([^\/]+)/).map { String($0.1) }
+        if let match = path.firstMatch(of: named) { return String(match.1) }
+        return path.firstMatch(of: numbered).map { String($0.1) }
     }
 
     private static func text(_ path: String) -> String? {
@@ -80,10 +83,18 @@ struct GitLog: Sendable {
 
     /// nil 表示讀不到，例如沒有安裝 git 或沒有資料夾權限。
     static func commits(in root: String, since: Date) async -> [Commit]? {
-        guard let name = await run(root, ["config", "user.name"]), let email = await run(root, ["config", "user.email"]) else { return nil }
+        guard let settings = await run(root, ["config", "--get-regexp", "^user\\.(name|email)$"]), case let user = identity(settings), let name = user["user.name"], let email = user["user.email"] else { return nil }
         // 所有分支都算，worktree 上還沒合併的才不會漏掉；不含 stash 與其他工具的快照。
         guard let log = await run(root, ["log", "--branches", "--remotes", "--no-merges", "--since=\(since.formatted(.iso8601))", "--format=%at%x1f%ae%x1f%an%x1f%s"]) else { return nil }
         return parse(log, email: email, name: name)
+    }
+
+    /// 每行是「名稱 值」，同一個名稱以最後一行為準。
+    static func identity(_ settings: String) -> [String: String] {
+        settings.split(separator: "\n").reduce(into: [:]) { result, line in
+            let parts = line.split(separator: " ", maxSplits: 1)
+            if parts.count == 2 { result[parts[0].lowercased()] = String(parts[1]) }
+        }
     }
 
     /// 只算擁有者的 commit。GitHub 網頁上的 commit 會用 noreply 信箱，名字和擁有者用過的相同才算。
@@ -149,16 +160,24 @@ public struct CommitCosts: Sendable {
     }
 }
 
-/// 把用量和 git 紀錄對起來。repo 沒有新的 commit 就不重跑 git，最多沿用一小時。
+/// 把用量和 git 紀錄對起來。repo 的分支與設定都沒變就不重跑 git，最多沿用一天。
 public actor CommitLedger {
     public static let shared = CommitLedger()
-    private var cache: [String: (readAt: Date, since: String, stamps: [Date], commits: [Commit]?)] = [:]
+    private var cache: [String: (readAt: Date, since: String, stamps: [String: Date], commits: [Commit]?)] = [:]
     public init() {}
 
-    /// 有新 commit、切換分支、fetch 或改了使用者設定時會變動的檔案，含每個 worktree 的。
-    static func stamps(_ root: String) -> [Date] {
-        let git = root + "/.git", worktrees = ((try? FileManager.default.contentsOfDirectory(atPath: git + "/worktrees")) ?? []).sorted()
-        return (["config", "packed-refs", "FETCH_HEAD", "logs/HEAD", "refs/heads"] + worktrees.map { "worktrees/\($0)/logs/HEAD" }).map { modified(URL(filePath: git + "/" + $0)) }
+    /// 分支指到別的 commit，或改了使用者設定時會變動的位置。git 換分支的內容時先寫暫存檔再改名，所以看資料夾的時間就夠了。
+    /// 單純的 fetch 只動到 FETCH_HEAD，和用量無關，不算。
+    static func stamps(_ root: String) -> [String: Date] {
+        let git = root + "/.git"
+        var stamps = [git + "/config", git + "/packed-refs", git + "/reftable", expand("~/.gitconfig"), expand("~/.config/git/config")].reduce(into: [:]) { $0[$1] = modified(URL(filePath: $1)) }
+        var folders = ["heads", "remotes"].map { URL(filePath: "\(git)/refs/\($0)") }
+        while let folder = folders.popLast() {
+            stamps[folder.path] = modified(folder)
+            folders += ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey])) ?? [])
+                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
+        }
+        return stamps
     }
 
     /// `rows` 是篩選後的紀錄，`lifetime` 用來判斷每個 repo 從哪天開始有用量。
@@ -168,7 +187,8 @@ public actor CommitLedger {
         for row in lifetime { if let root = row.project.flatMap({ roots[$0] }) { starts[root] = min(starts[root] ?? row.day, row.day) } }
         let needed = Set(rows.compactMap { $0.project.flatMap { roots[$0] } }), now = Date()
         let stamps = Dictionary(uniqueKeysWithValues: needed.map { ($0, Self.stamps($0)) })
-        let stale = needed.filter { root in cache[root].map { now.timeIntervalSince($0.readAt) > 3600 || $0.since != starts[root]! || $0.stamps != stamps[root]! } ?? true }
+        // submodule 與 bare repo 的 git 資料夾不在這個位置，看不出有沒有變，仍每小時重讀。
+        let stale = needed.filter { root in cache[root].map { now.timeIntervalSince($0.readAt) > (FileManager.default.fileExists(atPath: root + "/.git/HEAD") ? 86_400 : 3600) || $0.since != starts[root]! || $0.stamps != stamps[root]! } ?? true }
             .map { (root: $0, since: starts[$0]!) }
         await withTaskGroup(of: (String, [Commit]?).self) { group in
             var pending = stale.makeIterator()

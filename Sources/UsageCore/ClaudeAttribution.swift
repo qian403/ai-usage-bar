@@ -108,10 +108,11 @@ struct ClaudeSplit {
     static func hours(from projects: URL, since hour: Int, attribution: ClaudeAttribution) -> [HourBucket] {
         struct Key: Hashable { var hour: Int; var account: String? }
         var replies: [String: (Key, Int)] = [:]
+        let start = Date(timeIntervalSince1970: Double(hour) * 3600)
         for case let relative as String in FileManager.default.enumerator(atPath: projects.path)?.allObjects ?? [] where relative.hasSuffix(".jsonl") {
             let source = projects.appending(path: relative)
-            guard modified(source).timeIntervalSince1970 >= Double(hour) * 3600, let data = try? Data(contentsOf: source) else { continue }
-            for line in data.split(separator: UInt8(ascii: "\n")) { autoreleasepool {
+            guard modified(source) >= start, let data = try? Data(contentsOf: source) else { continue }
+            for line in ClaudeArchive.lines(in: data, since: start) { autoreleasepool {
                 guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any], let message = json["message"] as? [String: Any],
                       let id = message["id"] as? String, let usage = message["usage"] as? [String: Any],
                       let time = (json["timestamp"] as? String).flatMap(parseISO) else { return }
@@ -139,11 +140,20 @@ struct ClaudeSplit {
     let directory: URL
     /// 在這之前就沒再更新的檔案不處理。
     let since: Date?
+    /// 檔案裡早於 `since` 的部分也不要。
+    let isTrimmed: Bool
     private var files: [String: File] = [:]
     private var folders: [String?: (index: Int, revision: Int)] = [:]
     private var profiles: [ClaudeProfile]?
 
-    init(directory: URL, since: Date?) { (self.directory, self.since) = (directory, since) }
+    init(directory: URL, since: Date?, isTrimmed: Bool = false) { (self.directory, self.since, self.isTrimmed) = (directory, since, isTrimmed) }
+
+    /// 前文被截掉時，`date` 以後的區間是否仍和有完整前文時相同。區間滿 5 小時或閒置 5 小時就會重新起算，
+    /// 所以在 `date` 之前只要有過一次空檔，之後的起點就和前文無關。
+    static func isSettled(_ blocks: [Block], since: Date, by date: Date) -> Bool {
+        guard let first = blocks.first else { return true }
+        return first.startTime >= since + 5 * 3600 || blocks.contains { $0.isGap && $0.endTime <= date }
+    }
 
     /// 只處理上次之後新增的部分。
     mutating func update(from projects: URL, attribution: ClaudeAttribution) throws -> [Part] {
@@ -183,7 +193,7 @@ struct ClaudeSplit {
         file.read += data.distance(from: data.startIndex, to: end) + 1
         var outputs: [String?: Data] = [:]
         // 逐行釋放 JSON 暫存物件，否則整批處理時記憶體會一直累積。
-        for line in data[...end].split(separator: UInt8(ascii: "\n")) { autoreleasepool {
+        for line in ClaudeArchive.lines(in: data[...end], since: isTrimmed ? since ?? .distantPast : .distantPast) { autoreleasepool {
             guard let json = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                   let time = (json["timestamp"] as? String).flatMap(parseISO) else { return }
             let id = (json["message"] as? [String: Any])?["id"] as? String, recorded = json["account"] as? String

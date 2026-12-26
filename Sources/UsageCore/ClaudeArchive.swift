@@ -41,7 +41,7 @@ struct ClaudeArchive {
                 try handle.seek(toOffset: UInt64(start))
                 guard let data = try handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { continue }
                 let slim = Self.slim(data[...end], owner: &owners[key])
-                if !slim.isEmpty { try append(slim, to: projects.appending(path: relative)) }
+                if !slim.isEmpty { try Self.append(slim, to: projects.appending(path: relative)) }
                 offsets[key] = start + data.distance(from: data.startIndex, to: end) + 1
             }
         }
@@ -49,12 +49,41 @@ struct ClaudeArchive {
         if offsets != before { try JSONEncoder().encode(offsets).write(to: stateURL, options: .atomic) }
     }
 
-    private func append(_ data: Data, to url: URL) throws {
+    static func append(_ data: Data, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard let handle = try? FileHandle(forWritingTo: url) else { return try data.write(to: url) }
         defer { try? handle.close() }
         try handle.seekToEnd()
         try handle.write(contentsOf: data)
+    }
+
+    /// 精簡副本裡不早於 `date` 的行。只看時間欄位，不解 JSON；看不出時間的也留下。副本有上百 MB，所以直接在記憶體上找。
+    static func lines(in data: Data, since date: Date) -> [Data] {
+        let marker = Array(#""timestamp":""#.utf8), limit = Array(date.formatted(Date.ISO8601FormatStyle()).utf8.prefix(19))
+        return data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> [Data] in
+            guard let base = bytes.baseAddress else { return [] }
+            func isOld(_ line: UnsafeRawBufferPointer) -> Bool {
+                // 欄位依名稱排序，時間在訊息之後，所以先找最後面。字串裡的引號會跳脫，不會誤認。
+                let tail = UnsafeRawBufferPointer(rebasing: line.suffix(300))
+                guard let found = memmem(tail.baseAddress!, tail.count, marker, marker.count) ?? memmem(line.baseAddress!, line.count, marker, marker.count) else { return false }
+                let start = UnsafeRawPointer(found) + marker.count, rest = line.baseAddress! + line.count - start
+                guard let quote = memchr(start, 0x22, rest) else { return false }
+                let count = UnsafeRawPointer(quote) - start
+                // 「2026-12-26T03:04:05.678Z」的寫法固定，前 19 個字就能比先後；其他寫法才解析。
+                if count >= 20, start.load(fromByteOffset: count - 1, as: UInt8.self) == UInt8(ascii: "Z"), start.load(fromByteOffset: 10, as: UInt8.self) == UInt8(ascii: "T") {
+                    let order = memcmp(start, limit, 19)
+                    if order != 0 { return order < 0 }
+                }
+                return parseISO(String(decoding: UnsafeRawBufferPointer(start: start, count: count), as: UTF8.self)).map { $0 < date } ?? false
+            }
+            var result: [Data] = [], at = 0
+            while at < bytes.count {
+                let end = memchr(base + at, 0x0A, bytes.count - at).map { UnsafeRawPointer($0) - base } ?? bytes.count
+                if end > at, !isOld(UnsafeRawBufferPointer(start: base + at, count: end - at)) { result.append(data[(data.startIndex + at)..<(data.startIndex + end)]) }
+                at = end + 1
+            }
+            return result
+        }
     }
 
     /// `owner` 是目前這段紀錄的「帳號 UUID」或「帳號 UUID/組織 UUID」，跨次讀取要接續。它寫在回應之前的 `session-owner` 裡。
@@ -88,5 +117,44 @@ struct ClaudeArchive {
             output += json + [UInt8(ascii: "\n")]
         }
         return output
+    }
+}
+
+/// 只含今天的 Claude 紀錄。更新時多半只有今天會變，ccusage 就不必每次讀完全部歷史。
+struct ClaudeToday {
+    let root: URL
+    /// 哪個時區的哪一天。空白代表要從頭來。
+    private var day = ""
+    /// 有新的紀錄就加一。沒有變就不必再請 ccusage 讀。
+    private(set) var revision = 0
+    private var read: [String: Int] = [:]
+    private var projects: URL { root.appending(path: "projects") }
+
+    init(directory: URL) { root = directory.appending(path: "claude-today") }
+
+    /// 接著上次讀到的地方。換日或剛啟動時從頭來。
+    mutating func update(from source: URL, day today: String) throws {
+        let manager = FileManager.default, start = Day.date(today), key = today + TimeZone.current.identifier
+        if day != key {
+            (day, read, revision) = ("", [:], revision + 1)
+            if manager.fileExists(atPath: root.path) { try manager.removeItem(at: root) }
+            try manager.createDirectory(at: projects, withIntermediateDirectories: true)
+        }
+        // 中途失敗就整個重來，不沿用寫到一半的檔案。
+        day = ""
+        for case let relative as String in manager.enumerator(atPath: source.path)?.allObjects ?? [] where relative.hasSuffix(".jsonl") {
+            let file = source.appending(path: relative), values = try file.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]), size = values.fileSize ?? 0, before = read[relative] ?? 0
+            guard size > before, values.contentModificationDate ?? .distantPast >= start else { continue }
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(before))
+            guard let data = try handle.readToEnd(), let end = data.lastIndex(of: UInt8(ascii: "\n")) else { continue }
+            read[relative] = before + data.distance(from: data.startIndex, to: end) + 1
+            let lines = ClaudeArchive.lines(in: data[...end], since: start)
+            guard !lines.isEmpty else { continue }
+            try ClaudeArchive.append(Data(lines.joined(separator: [UInt8(ascii: "\n")])) + [UInt8(ascii: "\n")], to: projects.appending(path: relative))
+            revision += 1
+        }
+        day = key
     }
 }

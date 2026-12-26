@@ -23,7 +23,7 @@ public extension ToolAdapter {
     var isInstalled: Bool { homes.contains { FileManager.default.fileExists(atPath: expand($0)) } }
 }
 
-func expand(_ path: String) -> String { path.replacing(/^~/, with: NSHomeDirectory()) }
+func expand(_ path: String) -> String { path.hasPrefix("~") ? NSHomeDirectory() + path.dropFirst() : path }
 
 func files(in root: String, extension ext: String) -> [URL] {
     guard let items = FileManager.default.enumerator(at: URL(filePath: expand(root)),
@@ -147,7 +147,8 @@ struct Codex: ToolAdapter {
         }
     }
     static func stem(_ path: String) -> String {
-        (path.split(separator: "/").last.map(String.init) ?? path).replacing(/\.jsonl(\.zst)?$/, with: "")
+        let name = path.split(separator: "/").last.map(String.init) ?? path
+        return [".jsonl", ".jsonl.zst"].first(where: name.hasSuffix).map { String(name.dropLast($0.count)) } ?? name
     }
 }
 

@@ -314,11 +314,20 @@ final class UsageModel {
         status = new
     }
 
+    /// 先顯示上次存下的，不跑 ccusage。
+    func loadSavedHours() async {
+        guard hours.isEmpty, !isLoadingHours else { return }
+        let saved = await store.savedHours()
+        if hours.isEmpty, !saved.isEmpty { hours = saved }
+    }
     func loadHours() async {
         guard !isLoadingHours, Date().timeIntervalSince(hoursReadAt) > 3600 else { return }
         isLoadingHours = true
-        let read = try? await store.hours { partial in Task { @MainActor in if self.isLoadingHours { self.hours = partial } } }
-        if let read { (hours, hoursReadAt) = (read, Date()) }
+        let read = try? await store.hours { partial in Task { @MainActor in if self.isLoadingHours, self.hours != partial { self.hours = partial } } }
+        if let read {
+            if hours != read { hours = read }
+            hoursReadAt = Date()
+        }
         isLoadingHours = false
     }
 
@@ -680,12 +689,15 @@ final class UsageModel {
                 }
             }
             await resumed()
-            snapshot = new
-            revision += 1
-            error = nil
+            // 用量沒變就不必讓整頁重算。
+            if !new.hasSameUsage(as: snapshot) {
+                snapshot = new
+                revision += 1
+            }
+            if error != nil { error = nil }
             Task {
                 await checkSpikes()
-                // 第一次要讀全部歷史，先在背景備妥，打開熱力圖時就不必等。之後打開時才補最近兩天。
+                // 第一次要讀全部歷史，先在背景備妥，看到熱力圖時就不必等。之後看到時才補上次以後的。
                 if await !store.hasHours { await loadHours() }
             }
         } catch {

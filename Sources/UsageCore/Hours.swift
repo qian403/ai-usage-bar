@@ -38,6 +38,20 @@ enum HourMath {
         }
         return result
     }
+
+    /// 只重讀 `first` 以後的小時：`since[h]` 是第 h 個小時到現在的總量，相鄰的相減就是那個小時的。
+    /// `total` 是從 `old` 最早那個小時起的總量。和沿用的部分對不起來，代表更早的紀錄也變了，回傳 nil。
+    static func extend(_ old: [HourBucket], from first: Int, since: [Int: [String: Int]], total: [String: Int]) -> [HourBucket]? {
+        let kept = old.filter { $0.hour < first }, sums = kept.reduce(into: [String: Int]()) { $0[$1.tool, default: 0] += $1.tokens }
+        let recent = since[first] ?? [:]
+        guard Set(total.keys).union(sums.keys).union(recent.keys).allSatisfy({ total[$0, default: 0] - recent[$0, default: 0] == sums[$0, default: 0] }) else { return nil }
+        return kept + since.flatMap { hour, tools in
+            tools.compactMap { tool, tokens in
+                let used = tokens - (since[hour + 1]?[tool] ?? 0)
+                return used > 0 ? HourBucket(hour: hour, tool: tool, tokens: used) : nil
+            }
+        }
+    }
 }
 
 /// 某一天裡的一個小時，以及那段時間的用量。

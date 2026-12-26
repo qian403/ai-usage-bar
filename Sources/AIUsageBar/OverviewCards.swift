@@ -39,13 +39,13 @@ struct OverviewCardView: View {
         case .usage: FigureCard(title: scope, rows: rows, tools: card.size == .small ? 2 : limit + 1)
         case .trend: TrendCard(scope: scope, rows: rows, metric: card.metric)
         case .dailyHeatmap:
-            DailyHeatmap(title: heading(loc("Daily")), days: model.snapshot.rows.daily(tool: card.tool, account: account, hours: model.hours), metric: card.metric)
-                .task { await model.loadHours() }
+            DailyHeatmap(title: heading(loc("Daily")), days: model.snapshot.rows.daily(tool: card.tool, account: account, hours: account == nil ? [] : model.hours), metric: card.metric)
+                .loadsHours(account != nil)
         case .hourHeatmap:
             let bounds = card.span.bounds(at: .now)
             HourHeatmap(title: heading(loc("Hour of week")), detail: card.span.label, grid: model.hours.heatmap(tool: card.tool, account: account, from: bounds.from, through: bounds.through))
                 .overlay { if model.hours.isEmpty { ProgressView() } }
-                .task { await model.loadHours() }
+                .loadsHours()
         case .quota: QuotaCard(account: card.account)
         case .quotaPace: QuotaPaceCard()
         case .worth: WorthCard()

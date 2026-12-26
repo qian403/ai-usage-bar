@@ -35,6 +35,15 @@ import Testing
         progress.needsScan = true
         #expect(cadence().next(progress) == .distantPast + 900 && cadence().isScanDue(progress, at: start))
     }
+    /// 看得到時也一樣：每分鐘醒來只查額度，沒有變動就不讀紀錄。
+    @Test func visibleWindowReadsOnlyAfterAChange() {
+        var progress = Cadence.Progress()
+        (progress.polledAt, progress.scannedAt) = (start, start)
+        let visible = cadence { $0.isVisible = true }
+        #expect(!visible.isScanDue(progress, at: start + 100_000))
+        progress.needsScan = true
+        #expect(!visible.isScanDue(progress, at: start + 59) && visible.isScanDue(progress, at: start + 60))
+    }
     @Test func openingReadsPendingChangesImmediately() {
         var progress = Cadence.Progress()
         (progress.polledAt, progress.scannedAt, progress.needsScan) = (start, start, true)
@@ -62,6 +71,22 @@ import Testing
 }
 
 @Suite("只重讀有變動的") struct ChangeTests {
+    @Test func hoursExtendFromTheLastRead() {
+        func bucket(_ hour: Int, _ tool: String, _ tokens: Int) -> HourBucket { HourBucket(hour: hour, tool: tool, tokens: tokens) }
+        func sorted(_ buckets: [HourBucket]?) -> [HourBucket]? { buckets?.sorted { ($0.hour, $0.tool) < ($1.hour, $1.tool) } }
+        let old = [bucket(1, "codex", 10), bucket(4, "codex", 5), bucket(4, "pi", 1)]
+        // 第 4 個小時上次還沒過完，重讀後變多；第 5 個小時是新的。
+        let since = [4: ["codex": 30, "pi": 1, "omp": 3], 5: ["codex": 20, "omp": 3], 6: ["codex": 20]]
+        #expect(sorted(HourMath.extend(old, from: 4, since: since, total: ["codex": 40, "pi": 1, "omp": 3]))
+            == [bucket(1, "codex", 10), bucket(4, "codex", 10), bucket(4, "pi", 1), bucket(5, "omp", 3), bucket(6, "codex", 20)])
+        // 總量相同代表都沒變。
+        #expect(HourMath.extend(old, from: 9, since: [:], total: ["codex": 15, "pi": 1]) == old)
+        // 沿用的那段多了紀錄，或整個工具不見了。
+        #expect(HourMath.extend(old, from: 4, since: [4: ["codex": 5, "pi": 1]], total: ["codex": 16, "pi": 1]) == nil)
+        #expect(HourMath.extend(old, from: 9, since: [:], total: ["codex": 15]) == nil)
+        #expect(HourMath.extend([], from: 9, since: [:], total: [:]) == [])
+    }
+
     @Test func changedPathsNameTheirTools() {
         let roots = [("/h/.claude/projects", "claude"), ("/h/.codex/sessions", "codex"), ("/h/.local/share/kilo", "kilo")].map { (path: $0.0, tool: $0.1) }
         #expect(Watcher.tools(["/h/.claude/projects/-p/a.jsonl"], in: roots) == ["claude"])
@@ -131,14 +156,56 @@ import Testing
         #expect(moved.first { $0.account == work.key }?.revision != added[0].revision)
     }
 
+    @Test func readsTheGitIdentityOnce() {
+        #expect(GitLog.identity("user.name Old\nuser.email a@example.com\nuser.name New Name") == ["user.name": "New Name", "user.email": "a@example.com"])
+        #expect(GitLog.identity("").isEmpty)
+    }
+
+    @Test func skipsOldLinesWithoutParsing() {
+        let cutoff = parseISO("2026-12-26T10:00:00.500Z")!
+        let old = [#"{"message":{"id":"a \"timestamp\":\"2027"},"timestamp":"2026-12-26T09:59:59.999Z","type":"assistant"}"#,
+                   #"{"timestamp":"2026-12-26T10:00:00.400Z"}"#, #"{"timestamp":"2026-12-26T17:59:00+08:00"}"#]
+        let new = [#"{"timestamp":"2026-12-26T10:00:00.500Z","type":"assistant"}"#, #"{"timestamp":"2026-12-26T18:01:00+08:00"}"#,
+                   #"{"timestamp":"2026-12-27T00:00:00Z","padding":"\#(String(repeating: "x", count: 400))"}"#, #"{"other":1}"#, #"{"timestamp":"?"}"#]
+        let text = Data(("skipped\n" + zip(old + ["", ""], new).map { $0 + "\n" + $1 }.joined(separator: "\n")).utf8)
+        // 切片的起點不是 0，也要對。
+        let slice = text[text.index(text.startIndex, offsetBy: 8)...]
+        #expect(ClaudeArchive.lines(in: slice, since: cutoff).map { String(decoding: $0, as: UTF8.self) } == new)
+        #expect(ClaudeArchive.lines(in: slice, since: .distantPast).count == old.count + new.count)
+        #expect(ClaudeArchive.lines(in: Data(), since: cutoff).isEmpty)
+    }
+
+    /// 截掉前文後，只有中間出現過空檔，之後的區間才可以採用。
+    @Test func trimmedBlocksNeedAGap() {
+        let since = Date(timeIntervalSince1970: 1_800_000_000), hour = 3600.0
+        func block(_ start: Double, _ end: Double, isGap: Bool = false) -> Block {
+            Block(id: "\(start)", startTime: since + start * hour, endTime: since + end * hour, isActive: false, isGap: isGap, costUSD: 1, totalTokens: 1)
+        }
+        let by = since + 100 * hour
+        #expect(ClaudeSplit.isSettled([], since: since, by: by))
+        #expect(ClaudeSplit.isSettled([block(5, 10)], since: since, by: by))
+        #expect(!ClaudeSplit.isSettled([block(1, 6), block(6, 11)], since: since, by: by))
+        #expect(ClaudeSplit.isSettled([block(1, 6), block(8, 20, isGap: true), block(20, 25)], since: since, by: by))
+        #expect(!ClaudeSplit.isSettled([block(1, 6), block(90, 101, isGap: true)], since: since, by: by))
+    }
+
     @Test func newCommitChangesTheStamps() throws {
-        let root = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString), log = root.appending(path: ".git/worktrees/w/logs/HEAD")
+        let root = URL(filePath: NSTemporaryDirectory()).appending(path: UUID().uuidString), git = root.appending(path: ".git"), nested = git.appending(path: "refs/heads/feature")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("a".utf8).write(to: log)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        func write(_ path: String, _ text: String) throws { try Data(text.utf8).write(to: git.appending(path: path), options: .atomic) }
+        try write("refs/heads/feature/a", "1")
+        try write("FETCH_HEAD", "1")
         let before = CommitLedger.stamps(root.path)
         #expect(CommitLedger.stamps(root.path) == before)
-        try FileManager.default.setAttributes([.modificationDate: Date() + 10], ofItemAtPath: log.path)
-        #expect(CommitLedger.stamps(root.path) != before)
+        // 只有 fetch、沒有新的 commit 時不必重讀。
+        try write("FETCH_HEAD", "2")
+        #expect(CommitLedger.stamps(root.path) == before)
+        // 有斜線的分支名稱在更深的資料夾。
+        try write("refs/heads/feature/a", "2")
+        let committed = CommitLedger.stamps(root.path)
+        #expect(committed != before)
+        try write("packed-refs", "1")
+        #expect(CommitLedger.stamps(root.path) != committed)
     }
 }

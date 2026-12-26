@@ -21,52 +21,73 @@ private struct HeatmapHeader: View {
     }
 }
 
+/// 滑鼠指著的那一格。外框是另一個 view，滑鼠移動時底下的整張圖不必重畫。
+private struct HoverFrame: View {
+    let cell: CGRect?
+    let radius: Double
+    var body: some View {
+        if let cell { RoundedRectangle(cornerRadius: radius).stroke(.primary).frame(width: cell.width, height: cell.height).offset(x: cell.minX, y: cell.minY).allowsHitTesting(false) }
+    }
+}
+
 /// 星期乘小時的用量。
 struct HourHeatmap: View {
+    private struct Cell: Equatable { let day, hour: Int }
     var title = loc("Hour of week")
     let detail: String
     let grid: [[Int]]
-    private static var days: [String] { Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols) }
     private static func moment(_ day: Int, _ hour: Int) -> String { "\(Calendar.mondayFirst.weekdays(\.shortStandaloneWeekdaySymbols)[day]) \(hour):00" }
-    private static let gutter = 21.0, row = 21.0
-    private static func pitch(_ width: Double) -> Double { max(4, (width + 3 - gutter) / 24) }
     @State private var width = 0.0
-    @State private var hovered: (day: Int, hour: Int)?
+    @State private var hovered: Cell?
 
     var body: some View {
-        let scale = HeatScale(grid.joined().map(Double.init))
         VStack(alignment: .leading, spacing: 10) {
             HeatmapHeader(title: title, reading: hovered.map { "\(Self.moment($0.day, $0.hour)) · \(grid[$0.day][$0.hour].compact) tokens" } ?? detail)
-            // 畫在同一張圖上：168 個格子各自是一個 view 的話，拖曳和縮放時很慢。
-            Canvas { context, size in
-                let pitch = Self.pitch(size.width)
-                for (day, name) in Self.days.enumerated() {
-                    context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.row * Double(day) + 9))
-                    for hour in 0..<24 {
-                        let cell = Path(roundedRect: CGRect(x: Self.gutter + pitch * Double(hour), y: Self.row * Double(day), width: pitch - 3, height: Self.row - 3), cornerRadius: 3)
-                        let value = Double(grid[day][hour])
-                        context.fill(cell, with: value > 0 ? .color(Palette.slots[0].opacity(scale.level(value))) : .style(.quaternary))
-                        if hovered?.day == day && hovered?.hour == hour { context.stroke(cell, with: .style(.primary)) }
+            HourCells(grid: grid).equatable()
+                .overlay(alignment: .topLeading) { HoverFrame(cell: hovered.map { HourCells.frame($0.day, $0.hour, width: width) }, radius: 3) }
+                .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
+                .onContinuousHover { phase in
+                    var cell: Cell?
+                    if case .active(let point) = phase, point.x >= HourCells.gutter, point.y >= 0 {
+                        let hour = Int((point.x - HourCells.gutter) / HourCells.pitch(width)), day = Int(point.y / HourCells.row)
+                        if hour < 24, day < 7 { cell = Cell(day: day, hour: hour) }
                     }
+                    if cell != hovered { hovered = cell }
                 }
-                for hour in stride(from: 0, to: 24, by: 3) {
-                    context.draw(Text("\(hour)").font(.caption).monospacedDigit().foregroundStyle(.secondary),
-                                 at: CGPoint(x: Self.gutter + pitch * (Double(hour) + 0.5) - 1.5, y: Self.row * 7 + 7))
+                .accessibilityLabel(title)
+                .accessibilityChildren {
+                    ForEach(0..<168, id: \.self) { Text(Self.moment($0 / 24, $0 % 24)).accessibilityValue("\(grid[$0 / 24][$0 % 24].compact) tokens") }
+                }
+        }
+    }
+}
+
+/// 畫在同一張圖上：168 個格子各自是一個 view 的話，拖曳和縮放時很慢。
+private struct HourCells: View, Equatable {
+    static let gutter = 21.0, row = 21.0
+    static func pitch(_ width: Double) -> Double { max(4, (width + 3 - gutter) / 24) }
+    static func frame(_ day: Int, _ hour: Int, width: Double) -> CGRect {
+        CGRect(x: gutter + pitch(width) * Double(hour), y: row * Double(day), width: pitch(width) - 3, height: row - 3)
+    }
+    let grid: [[Int]]
+
+    var body: some View {
+        let scale = HeatScale(grid.joined().map(Double.init)), days = Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols)
+        Canvas { context, size in
+            for (day, name) in days.enumerated() {
+                context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.row * Double(day) + 9))
+                for hour in 0..<24 {
+                    let value = Double(grid[day][hour])
+                    context.fill(Path(roundedRect: Self.frame(day, hour, width: size.width), cornerRadius: 3), with: value > 0 ? .color(Palette.slots[0].opacity(scale.level(value))) : .style(.quaternary))
                 }
             }
-            .frame(height: Self.row * 7 + 14)
-            .frame(maxWidth: .infinity)
-            .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
-            .onContinuousHover { phase in
-                guard case .active(let point) = phase, point.x >= Self.gutter, point.y >= 0 else { return hovered = nil }
-                let hour = Int((point.x - Self.gutter) / Self.pitch(width)), day = Int(point.y / Self.row)
-                hovered = hour < 24 && day < 7 ? (day, hour) : nil
-            }
-            .accessibilityLabel(title)
-            .accessibilityChildren {
-                ForEach(0..<168, id: \.self) { Text(Self.moment($0 / 24, $0 % 24)).accessibilityValue("\(grid[$0 / 24][$0 % 24].compact) tokens") }
+            for hour in stride(from: 0, to: 24, by: 3) {
+                context.draw(Text("\(hour)").font(.caption).monospacedDigit().foregroundStyle(.secondary),
+                             at: CGPoint(x: Self.gutter + Self.pitch(size.width) * (Double(hour) + 0.5) - 1.5, y: Self.row * 7 + 7))
             }
         }
+        .frame(height: Self.row * 7 + 14)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -76,53 +97,104 @@ struct DailyHeatmap: View {
     let days: [String: DayUse]
     let metric: Metric
     @State private var width = 0.0
-    @State private var hovered: String?
-    private static let gutter = 22.0, labels = 16.0
 
     var body: some View {
-        let today = Day.key(.now), space = max(0, width - Self.gutter)
-        let weeks = Day.weeks(min(53, Int(space / 12.5)), through: today)
-        let pitch = weeks.isEmpty ? 0 : space / Double(weeks.count)
-        let shown = weeks.joined().compactMap { days[$0] }, scale = HeatScale(shown.map { $0.value(metric) })
-        let total = shown.reduce(DayUse()) { DayUse(tokens: $0.tokens + $1.tokens, cost: $0.cost + $1.cost) }
-        VStack(alignment: .leading, spacing: 10) {
-            HeatmapHeader(title: title, reading: hovered.map { "\(Day.date($0).text(.date)) · \((days[$0] ?? DayUse()).text)" } ?? total.text)
-            Canvas { context, _ in
-                for (row, name) in Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols).enumerated() where [0, 2, 4].contains(row) {
-                    context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.labels + pitch * (Double(row) + 0.5)))
-                }
-                var lastLabel = -100.0
-                for (column, week) in weeks.enumerated() {
-                    let x = Self.gutter + pitch * Double(column)
-                    if let first = week.first(where: { $0.hasSuffix("-01") }) ?? (column == 0 ? week.first : nil), x - lastLabel > 34, x < width - 24 {
-                        // 第一欄若緊接著下個月，讓給下個月標。
-                        if column > 0 || !weeks.dropFirst().prefix(2).joined().contains(where: { $0.hasSuffix("-01") }) {
-                            context.draw(Text(Day.date(first).text(.month)).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: x, y: 5), anchor: .leading)
-                            lastLabel = x
-                        }
-                    }
-                    for (row, day) in week.enumerated() {
-                        let cell = Path(roundedRect: CGRect(x: x, y: Self.labels + pitch * Double(row), width: pitch - 2.5, height: pitch - 2.5), cornerRadius: 2.5)
-                        let value = days[day]?.value(metric) ?? 0
-                        context.fill(cell, with: value > 0 ? .color(Palette.slots[0].opacity(scale.level(value))) : .style(.quaternary))
-                        if day == hovered { context.stroke(cell, with: .style(.primary)) }
-                    }
-                }
-            }
-            .frame(height: Self.labels + pitch * 7)
-            .frame(maxWidth: .infinity)
+        let weeks = Day.weeks(min(53, Int(max(0, width - DayCells.gutter) / 12.5)), through: Day.key(.now))
+        DailyBoard(title: title, cells: DayCells(weeks: weeks, days: days, metric: metric, width: width),
+                   total: weeks.joined().compactMap { days[$0] }.reduce(DayUse()) { DayUse(tokens: $0.tokens + $1.tokens, cost: $0.cost + $1.cost) })
             .onGeometryChange(for: Double.self) { $0.size.width } action: { width = $0 }
-            .onContinuousHover { phase in
-                guard case .active(let point) = phase, pitch > 0, point.x >= Self.gutter, point.y >= Self.labels else { return hovered = nil }
-                let column = Int((point.x - Self.gutter) / pitch), row = Int((point.y - Self.labels) / pitch)
-                hovered = weeks.indices.contains(column) && weeks[column].indices.contains(row) ? weeks[column][row] : nil
-            }
-            .accessibilityLabel(title).accessibilityValue(total.text)
-            .accessibilityChildren {
-                ForEach(weeks.joined().filter { days[$0] != nil }, id: \.self) { Text(Day.date($0).text(.date)).accessibilityValue(days[$0]!.text) }
-            }
+    }
+}
+
+/// 滑鼠移動時只重算這一層，不必重排日期。
+private struct DailyBoard: View {
+    let title: String
+    let cells: DayCells
+    let total: DayUse
+    @State private var hovered: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HeatmapHeader(title: title, reading: hovered.map { "\(Day.date($0).text(.date)) · \((cells.days[$0] ?? DayUse()).text)" } ?? total.text)
+            cells.equatable()
+                .overlay(alignment: .topLeading) { HoverFrame(cell: hovered.flatMap(cells.frame), radius: 2.5) }
+                .onContinuousHover { phase in
+                    var day: String?
+                    if case .active(let point) = phase { day = cells.day(at: point) }
+                    if day != hovered { hovered = day }
+                }
+                .accessibilityLabel(title).accessibilityValue(total.text)
+                .accessibilityChildren {
+                    ForEach(cells.weeks.joined().filter { cells.days[$0] != nil }, id: \.self) { Text(Day.date($0).text(.date)).accessibilityValue(cells.days[$0]!.text) }
+                }
         }
     }
+}
+
+private struct DayCells: View, Equatable {
+    static let gutter = 22.0, labels = 16.0
+    let weeks: [[String]]
+    let days: [String: DayUse]
+    let metric: Metric
+    let width: Double
+    private var pitch: Double { weeks.isEmpty ? 0 : max(0, width - Self.gutter) / Double(weeks.count) }
+
+    private func frame(_ column: Int, _ row: Int) -> CGRect {
+        CGRect(x: Self.gutter + pitch * Double(column), y: Self.labels + pitch * Double(row), width: pitch - 2.5, height: pitch - 2.5)
+    }
+    func frame(of day: String) -> CGRect? {
+        for (column, week) in weeks.enumerated() { if let row = week.firstIndex(of: day) { return frame(column, row) } }
+        return nil
+    }
+    func day(at point: CGPoint) -> String? {
+        guard pitch > 0, point.x >= Self.gutter, point.y >= Self.labels else { return nil }
+        let column = Int((point.x - Self.gutter) / pitch), row = Int((point.y - Self.labels) / pitch)
+        return weeks.indices.contains(column) && weeks[column].indices.contains(row) ? weeks[column][row] : nil
+    }
+
+    var body: some View {
+        let scale = HeatScale(weeks.joined().compactMap { days[$0]?.value(metric) })
+        Canvas { context, _ in
+            for (row, name) in Calendar.mondayFirst.weekdays(\.veryShortStandaloneWeekdaySymbols).enumerated() where [0, 2, 4].contains(row) {
+                context.draw(Text(name).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: 9, y: Self.labels + pitch * (Double(row) + 0.5)))
+            }
+            var lastLabel = -100.0
+            for (column, week) in weeks.enumerated() {
+                let x = Self.gutter + pitch * Double(column)
+                if let first = week.first(where: { $0.hasSuffix("-01") }) ?? (column == 0 ? week.first : nil), x - lastLabel > 34, x < width - 24 {
+                    // 第一欄若緊接著下個月，讓給下個月標。
+                    if column > 0 || !weeks.dropFirst().prefix(2).joined().contains(where: { $0.hasSuffix("-01") }) {
+                        context.draw(Text(Day.date(first).text(.month)).font(.caption).foregroundStyle(.secondary), at: CGPoint(x: x, y: 5), anchor: .leading)
+                        lastLabel = x
+                    }
+                }
+                for (row, day) in week.enumerated() {
+                    let value = days[day]?.value(metric) ?? 0
+                    context.fill(Path(roundedRect: frame(column, row), cornerRadius: 2.5), with: value > 0 ? .color(Palette.slots[0].opacity(scale.level(value))) : .style(.quaternary))
+                }
+            }
+        }
+        .frame(height: Self.labels + pitch * 7)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// 每小時的用量要另外跑 ccusage，捲到看得見、視窗也看得到時才補。
+private struct HoursLoader: ViewModifier {
+    @Environment(UsageModel.self) private var model
+    let isNeeded: Bool
+    @State private var isShown = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollVisibilityChange(threshold: 0.01) { isShown = $0 }
+            // 存下的只要讀檔，選單裡的帳號清單也要用。
+            .task { await model.loadSavedHours() }
+            .task(id: isNeeded && isShown && model.isVisible) { if isNeeded, isShown, model.isVisible { await model.loadHours() } }
+    }
+}
+extension View {
+    func loadsHours(_ isNeeded: Bool = true) -> some View { modifier(HoursLoader(isNeeded: isNeeded)) }
 }
 
 /// 帳號選單。只有 Claude 分得出帳號，而且要有兩個以上才需要選。
@@ -162,12 +234,13 @@ struct HeatmapPage: View {
                     HeatmapAccountPicker(tool: tool, account: $account).fixedSize()
                 }
                 .labelsHidden()
-                DailyHeatmap(days: model.snapshot.rows.daily(tool: tool, account: account, hours: model.hours), metric: metric)
+                DailyHeatmap(days: model.snapshot.rows.daily(tool: tool, account: account, hours: account == nil ? [] : model.hours), metric: metric)
+                    .loadsHours(account != nil)
                 HourHeatmap(detail: scope, grid: model.hours.heatmap(tool: tool, account: account, from: bounds.0, through: bounds.1))
                     .overlay { if model.hours.isEmpty { ProgressView() } }
+                    .loadsHours()
             }
             .padding(20)
         }
-        .task { await model.loadHours() }
     }
 }

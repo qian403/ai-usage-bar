@@ -28,6 +28,8 @@ struct CCUsage: Sendable {
     private static let locations = ["codex": "CODEX_HOME", "opencode": "OPENCODE_DATA_DIR", "kilo": "KILO_DATA_DIR",
                                     "pi": "PI_AGENT_DIR", "antigravity": "ANTIGRAVITY_DATA_DIR"]
     static let allButOpenCode = Set(locations.keys).subtracting(["opencode"]).union(["claude"])
+    /// 每小時用量裡由 ccusage 計算的工具；Claude 與 OpenCode 另外處理。
+    private static let hourly = allButOpenCode.subtracting(["claude"])
 
     /// 有變動的工具裡，要請 ccusage 讀的；nil 表示都不必。oh-my-pi 和 pi 共用一個設定。
     static func readable(_ tools: Set<String>) -> Set<String>? {
@@ -52,12 +54,12 @@ struct CCUsage: Sendable {
         for day in OpenCode.days() { days[day, default: []].insert("opencode") }
         return days
     }
-    func rows(day: String, only: Set<String>? = nil, background: Bool) async throws -> [UsageRow] {
-        try Self.decodeSessions(await run(["session", "--since", day, "--until", day], background: background, only: only), day: day)
+    func rows(day: String, only: Set<String>? = nil, claudeRoot: URL? = nil, background: Bool) async throws -> [UsageRow] {
+        try Self.decodeSessions(await run(["session", "--since", day, "--until", day], background: background, claudeRoot: claudeRoot, only: only), day: day)
     }
-    /// 每個帳號的紀錄各自計算。
+    /// 每個帳號的紀錄各自計算，含沒有使用的空檔。
     func blocks(_ part: ClaudeSplit.Part) async throws -> [Block] {
-        try Self.decodeBlocks(await run(["blocks"], claudeRoot: part.root)).map {
+        try Self.decodeBlocks(await run(["blocks"], claudeRoot: part.root), gaps: true).map {
             var block = $0
             block.account = part.account
             block.id = "\(part.account ?? "")|\($0.id)"
@@ -104,21 +106,28 @@ struct CCUsage: Sendable {
         return CodexHours(since: totals)
     }
 
-    /// 每個工具從各整點起算 24 小時的 token 數。OpenCode 的資料庫太大，另外處理。
+    private struct AgentReport: Decodable {
+        struct Agent: Decodable { let agent: String; let totalTokens: Int }
+        struct Row: Decodable { let period: String; let agents: [Agent] }
+        let daily: [Row]
+    }
+    private func agents(since day: String?, zone: String) async throws -> [AgentReport.Row] {
+        try JSONDecoder().decode(AgentReport.self, from: await run(["daily", "--by-agent"] + (day.map { ["--since", $0] } ?? []), zone: zone, only: Self.hourly)).daily
+    }
+    /// 每個工具從各整點起算 24 小時的 token 數。
     func dayTotals(offset: Int, since: String?) async throws -> [(tool: String, hour: Int, tokens: Int)] {
-        struct Report: Decodable {
-            struct Agent: Decodable { let agent: String; let totalTokens: Int }
-            struct Row: Decodable { let period: String; let agents: [Agent] }
-            let daily: [Row]
-        }
-        let data = try await run(["daily", "--by-agent"] + (since.map { ["--since", $0] } ?? []), zone: HourMath.zone(offset), only: Self.allButOpenCode)
-        return try JSONDecoder().decode(Report.self, from: data).daily.flatMap { row in
+        try await agents(since: since, zone: HourMath.zone(offset)).flatMap { row in
             row.agents.map { ($0.agent, HourMath.hour(day: row.period, offset: offset), $0.totalTokens) }
         }
     }
+    /// 每個工具從某個整點到現在的 token 數。
+    func totals(since hour: Int) async throws -> [String: Int] {
+        let (zone, day) = HourMath.midnight(at: hour)
+        return try await agents(since: day, zone: zone).flatMap(\.agents).reduce(into: [:]) { if $1.totalTokens > 0 { $0[$1.agent, default: 0] += $1.totalTokens } }
+    }
     /// 某個分界之後的全部用量。
-    func rows(since boundary: HourSlot.Boundary) async throws -> [UsageRow] {
-        try Self.decodeSessions(await run(["session", "--since", boundary.day], zone: boundary.zone), day: boundary.day)
+    func rows(since boundary: HourSlot.Boundary, claudeRoot: URL? = nil) async throws -> [UsageRow] {
+        try Self.decodeSessions(await run(["session", "--since", boundary.day], claudeRoot: claudeRoot, zone: boundary.zone), day: boundary.day)
     }
     /// 某個整點之後，每個工作階段的費用。
     func sessionCosts(since hour: Int) async throws -> [SessionKey: Double] {
@@ -176,7 +185,7 @@ struct CCUsage: Sendable {
         }
     }
 
-    static func decodeBlocks(_ data: Data) throws -> [Block] {
+    static func decodeBlocks(_ data: Data, gaps: Bool = false) throws -> [Block] {
         struct Report: Decodable { let blocks: [Block] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom {
@@ -186,6 +195,6 @@ struct CCUsage: Sendable {
             }
             return date
         }
-        return try decoder.decode(Report.self, from: data).blocks.filter { !$0.isGap }
+        return try decoder.decode(Report.self, from: data).blocks.filter { gaps || !$0.isGap }
     }
 }

@@ -75,6 +75,90 @@ import Testing
         }
     }
 
+    /// 紀錄檔有變動但沒有新的用量時，不跑 ccusage，內容也視為相同。
+    @Test func skipsChangesWithoutUsage() async {
+        await #expect(processExitsWith: .success) {
+            let home = try FakeHome()
+            try home.addHistory()
+            let store = home.store()
+            _ = try await store.refresh()
+            let first = try await store.refresh(tools: ["claude"])
+            _ = home.takeRuns()
+            try home.claudeMessage("r1")
+            let same = try await store.refresh(tools: ["claude"])
+            #expect(home.takeRuns().isEmpty && same.hasSameUsage(as: first))
+
+            try home.claude("r9", at: Date(), tokens: 66)
+            let new = try await store.refresh(tools: ["claude"])
+            #expect(home.takeRuns().count == 2) // 今天的用量，和 5 小時區間
+            #expect(home.totals(new)["0 claude"] == 216 && !new.hasSameUsage(as: first))
+            // 讀取失敗的那次不算讀過。
+            try home.claude("r10", at: Date(), tokens: 10)
+            try home.fail(on: Day.key(Date()))
+            await #expect(throws: ToolFailure.self) { try await store.refresh(tools: ["claude"]) }
+            try home.fail(on: nil)
+            #expect(home.totals(try await store.refresh(tools: ["claude"]))["0 claude"] == 226)
+        }
+    }
+
+    /// 更新時只讀最近的紀錄，區間要和讀完全部歷史時相同，包括好幾天都沒有空檔的情況。
+    /// 每 2 小時用一次時，區間每 6 小時重新起算，所以三種起點至少有兩種會因為截斷而錯開。
+    @Test(arguments: [(289, 2), (291, 2), (293, 2), (289, 9)]) func blocksMatchAFullRead(first: Int, step: Int) async {
+        await #expect(processExitsWith: .success) { [first, step] in
+            let home = try FakeHome(), hour = 3600.0, now = Date()
+            for ago in stride(from: first, through: 1, by: -step) { try home.claude("b\(ago)", at: now - Double(ago) * hour, tokens: 100 + ago) }
+            _ = try await home.store().refresh()
+            try home.claude("last", at: now, tokens: 7)
+            let updated = home.store()
+            _ = await updated.load()
+            _ = try await updated.refresh()
+            let after = try await updated.refresh(tools: ["claude"])
+            let whole = try await home.store(in: "whole").refresh()
+            func key(_ blocks: [Block]) -> [String] { blocks.map { "\($0.startTime.timeIntervalSince1970) \($0.endTime) \($0.totalTokens) \($0.costUSD)" }.sorted() }
+            #expect(key(after.blocks) == key(whole.blocks) && whole.blocks.count > 20)
+        }
+    }
+
+    /// 熱力圖接著上次的往下補，結果和從頭讀相同。
+    @Test func hoursContinueWhereTheyStopped() async {
+        await #expect(processExitsWith: .success) {
+            let home = try FakeHome(), now = Date(), hour = 3600.0
+            func sorted(_ buckets: [HourBucket]) -> [HourBucket] { buckets.sorted { ($0.hour, $0.tool, $0.tokens) < ($1.hour, $1.tool, $1.tokens) } }
+            func fresh(_ name: String) async throws -> [HourBucket] {
+                let store = home.store(in: name)
+                _ = try await store.refresh()
+                return sorted(try await store.hours())
+            }
+            for ago in [70, 30, 8, 6] { try home.codex("c\(ago)", at: now - Double(ago) * hour, tokens: 100 + ago) }
+            try home.claude("r6", at: now - 6 * hour, tokens: 60)
+            let store = home.store()
+            _ = try await store.refresh()
+            #expect(sorted(try await store.hours()) == (try await fresh("a")))
+            // 當作 5 小時前存的。
+            try home.setHours(through: Int(now.timeIntervalSince1970 / hour) - 5)
+
+            try home.codex("c3", at: now - 3 * hour, tokens: 30)
+            try home.pi("p1", in: ".pi", at: now - hour, tokens: 40)
+            try home.claude("r1", at: now - hour, tokens: 50)
+            _ = try await store.refresh()
+            _ = home.takeRuns()
+            let added = sorted(try await store.hours())
+            let runs = home.takeRuns().count
+            #expect(runs <= 9, "\(runs)")
+            #expect(added == (try await fresh("b")))
+            #expect(added.reduce(0) { $0 + $1.tokens } == 170 + 130 + 108 + 106 + 60 + 30 + 40 + 50)
+
+            // 沒有變動時只確認一次總量。
+            _ = home.takeRuns()
+            #expect(sorted(try await store.hours()) == added && home.takeRuns().count == 1)
+
+            // 晚到的舊紀錄落在沿用的部分，要整段重讀才會對。
+            try home.codex("late", at: now - 12 * hour, tokens: 900)
+            _ = try await store.refresh()
+            #expect(sorted(try await store.hours()) == (try await fresh("c")))
+        }
+    }
+
     /// 有一天一直讀不到時，重試只補還沒讀到的，不會每次都整個重來。
     @Test func retriesOnlyWhatIsMissing() async {
         await #expect(processExitsWith: .success) {
@@ -129,7 +213,14 @@ struct FakeHome {
     }
     nonisolated(unsafe) private static var roots: [URL] = []
 
-    func store() -> UsageStore { UsageStore(binary: binary, directory: data) }
+    func store(in folder: String = "data") -> UsageStore { UsageStore(binary: binary, directory: root.appending(path: folder)) }
+    /// 把存下的每小時用量改成較早以前讀的。
+    func setHours(through hour: Int) throws {
+        let file = data.appending(path: "hours.json")
+        var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        saved["through"] = hour
+        try JSONSerialization.data(withJSONObject: saved).write(to: file)
+    }
     func fail(on day: String?) throws {
         if let day { try day.write(to: broken, atomically: true, encoding: .utf8) } else { try FileManager.default.removeItem(at: broken) }
     }
@@ -162,6 +253,13 @@ struct FakeHome {
     func claude(_ id: String, at time: Date, tokens: Int) throws {
         try write([#"{"type":"assistant","timestamp":"\#(time.ISO8601Format())","sessionId":"\#(id)","cwd":"/p","message":{"id":"\#(id)","model":"claude-sonnet-4-5","role":"assistant","usage":{"input_tokens":\#(tokens - 1),"output_tokens":1}}}"#],
                   to: ".claude/projects/-p/\(id).jsonl")
+    }
+    /// 使用者的訊息，沒有用量。接在既有的檔案後面。
+    func claudeMessage(_ id: String) throws {
+        let handle = try FileHandle(forWritingTo: root.appending(path: ".claude/projects/-p/\(id).jsonl"))
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data(#"{"type":"user","timestamp":"\#(Date().ISO8601Format())","sessionId":"\#(id)","message":{"role":"user","content":"x"}}"#.utf8 + [10]))
+        try handle.close()
     }
     func codex(_ id: String, at time: Date, tokens: Int) throws {
         let stamp = time.ISO8601Format(), usage = #"{"input_tokens":\#(tokens - 1),"cached_input_tokens":0,"output_tokens":1,"reasoning_output_tokens":0,"total_tokens":\#(tokens)}"#
