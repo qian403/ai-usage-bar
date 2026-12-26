@@ -24,6 +24,8 @@ struct SettingsPage: View {
                     ForEach(Localization.codes, id: \.self) { Text(Localization.name(of: $0)).tag(Optional($0)) }
                 }
             }
+            MenuTextSection()
+            PanelLayoutSection()
             Section(loc("Notifications")) {
                 Toggle(loc("Quota at 80%, 95% and reset"), isOn: Binding(get: { model.isNotifying }, set: { isOn in Task { await model.setNotifying(isOn) } }))
                 Toggle(loc("Account needs sign-in or access"), isOn: Binding(get: { model.isNotifyingLogins }, set: { isOn in Task { await model.setNotifyingLogins(isOn) } }))

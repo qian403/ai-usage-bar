@@ -83,7 +83,7 @@ public struct OverviewSection: Codable, Hashable, Identifiable, Sendable {
 }
 
 /// 解不開的元素變成 nil，不讓整份版面失效。
-private struct Lossy<T: Decodable>: Decodable {
+struct Lossy<T: Decodable>: Decodable {
     let value: T?
     init(from decoder: any Decoder) { value = try? T(from: decoder) }
 }

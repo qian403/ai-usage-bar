@@ -1,14 +1,14 @@
 import SwiftUI
 import UsageCore
 
-/// 帳號額度頁最上面固定的一行；有事件或讀不到的服務才往下列。
+/// 帳號額度頁最上面固定的一行，也用在面板的詳細模式；有事件或讀不到的服務才往下列。
 struct ServiceStatusSection: View {
-    @Environment(UsageModel.self) private var model
+    var isStacked = false
     let now: Date
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ServiceHeader(font: .body, now: now)
+            ServiceHeader(font: .body, isStacked: isStacked, now: now)
             ServiceProblems(now: now)
         }
     }

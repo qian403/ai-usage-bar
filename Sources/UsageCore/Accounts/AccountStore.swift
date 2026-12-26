@@ -32,13 +32,15 @@ public actor AccountStore {
     init(read: @escaping @Sendable (KeychainLogin, Bool) async -> KeychainLogin.Outcome) { self.read = read }
 
     /// 背景只查選單列用到、而且便宜的兩家；打開面板多查 Antigravity；打開分頁查全部。
-    public enum Scope: Sendable {
+    public enum Scope: Equatable, Sendable {
         case background, panel, all
+        case only(Set<Provider>)
         func includes(_ provider: Provider) -> Bool {
             switch self {
             case .background: [.claude, .codex].contains(provider)
             case .panel: [.claude, .codex, .antigravity].contains(provider)
             case .all: true
+            case .only(let providers): providers.contains(provider)
             }
         }
     }

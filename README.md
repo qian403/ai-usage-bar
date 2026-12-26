@@ -10,6 +10,7 @@ A macOS menu bar dashboard for your AI coding tools. The menu bar shows how much
 - **Quotas for every account**: 5h, weekly and monthly limits, an even-pace marker, and a forecast of when you will run out.
 - **5h windows per account** for Claude and Codex, even when several accounts share one folder. Usage that cannot be traced to an account is labeled "Unattributed" rather than guessed.
 - **A customizable overview** built from cards you can add, resize and drag.
+- **A customizable menu bar.** In Settings, choose what appears next to the icon (today's cost or tokens, the tightest quota, any account's quota, or nothing) and show, hide, reorder or condense each section of the panel.
 - **Efficiency**: cost per commit for each repo, and cache hit rate.
 - **Widgets** for the desktop and Notification Center, and a one-line `aiusage` command for terminal status lines.
 - **Optional notifications** for quota levels, expired sign-ins, unusual session spending and a weekly digest. All are off by default.
@@ -59,7 +60,7 @@ Everything is computed on your Mac. There is no server, no account and no teleme
 
 **Credentials** of other tools are read only to ask each provider for your quota. They are kept in memory, sent only to the provider that issued them, and never written or refreshed. If a sign-in has expired, sign in again in the original tool. Keychain items are read only after you click **Allow access**, and macOS asks you to confirm.
 
-**Quota requests.** Each account is checked at most every 10 minutes, or every 5 while usage is rising; opening the panel refreshes anything older than 2 minutes. In the background only Claude and Codex are checked, unless sign-in notifications are on; opening the panel checks every account.
+**Quota requests.** Each account is checked at most every 10 minutes, or every 5 while usage is rising; opening the panel refreshes anything older than 2 minutes. In the background only Claude and Codex are checked, unless sign-in notifications are on or the menu bar shows another provider or the tightest quota, which adds an hourly check; opening the panel checks every account.
 
 | Account | Credential source | Endpoint | Documented |
 |---|---|---|---|
@@ -74,7 +75,7 @@ Everything is computed on your Mac. There is no server, no account and no teleme
 
 Undocumented endpoints can stop working at any time. When one does, that account shows the reason and everything else keeps working.
 
-**Energy.** While the panel and window are hidden, changed logs are read at most every 15 minutes (30 on battery, 60 in Low Power Mode), or three times as often if the menu bar shows cost instead of quota. Work pauses while the screen is locked or off, except what the notifications you turned on need. Opening the panel catches up right away.
+**Energy.** While the panel and window are hidden, changed logs are read at most every 15 minutes (30 on battery, 60 in Low Power Mode), or three times as often if the menu bar shows cost or tokens. Work pauses while the screen is locked or off, except what the notifications you turned on need. Opening the panel catches up right away.
 
 **Custom providers.** Add any OpenAI-compatible provider in Settings to see its balance next to your other accounts. OpenRouter, DeepSeek, Moonshot / Kimi, SiliconFlow and one-api / new-api relays are built in; for others, enter an endpoint path and the JSON fields to read. The API key is stored only in your Mac's Keychain, under `tw.chien.ai-usage-bar.custom-provider`, and removed when you delete the provider. It is sent only to the host it was saved for, over HTTPS (plain HTTP is allowed for localhost only), and redirects are never followed. Balances are checked only while the account quota page is open, at most every 10 minutes.
 

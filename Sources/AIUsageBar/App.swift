@@ -56,8 +56,8 @@ private struct MenuLabel: View {
     let title: String
     var body: some View {
         HStack {
-            Image(systemName: "gauge.with.dots.needle.50percent")
-            Text(title)
+            Image(systemName: "gauge.with.dots.needle.50percent").accessibilityLabel("AI Usage Bar")
+            if !title.isEmpty { Text(title) }
         }
         .onReceive(NotificationCenter.default.publisher(for: AppDelegate.reopened)) { _ in
             openWindow(id: "stats")
@@ -100,6 +100,14 @@ final class UsageModel {
     private(set) var authorizing: Set<String> = []
     var isLoadingAccounts: Bool { loadingAccounts > 0 }
     private(set) var menuTitle = "—"
+    var menuText = MenuText.load(from: .standard) {
+        didSet {
+            menuText.save(to: .standard)
+            updateTitle()
+            plan()
+        }
+    }
+    var panelLayout = PanelLayout.load(from: .standard) { didSet { panelLayout.save(to: .standard) } }
     /// 介面語言；nil 是跟隨系統。
     var language = UserDefaults.standard.string(forKey: "language") {
         didSet {
@@ -110,7 +118,7 @@ final class UsageModel {
     }
     /// 自訂的帳號名稱，以 `Account.id` 為鍵。
     private(set) var accountNames = UserDefaults.standard.dictionary(forKey: "accountNames") as? [String: String] ?? [:]
-    var isPrivate = UserDefaults.standard.bool(forKey: "isPrivate") { didSet { UserDefaults.standard.set(isPrivate, forKey: "isPrivate") } }
+    var isPrivate = UserDefaults.standard.bool(forKey: "isPrivate") { didSet { UserDefaults.standard.set(isPrivate, forKey: "isPrivate"); updateTitle() } }
     /// 使用者改過的月費，以 `Account.id` 為鍵。
     private(set) var fees = UserDefaults.standard.dictionary(forKey: "fees") as? [String: Double] ?? [:]
     private(set) var history = QuotaHistory(file: .applicationSupportDirectory.appending(path: "AIUsageBar/quota-history.jsonl"))
@@ -179,7 +187,10 @@ final class UsageModel {
         }
         presence = Presence { [weak self] in self?.presenceChanged() }
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.noteChange(in: Set(adapters.map(\.id))) }
+            Task { @MainActor in
+                self?.updateTitle()
+                self?.noteChange(in: Set(adapters.map(\.id)))
+            }
         }
         Task {
             snapshot = await store.load()
@@ -198,7 +209,7 @@ final class UsageModel {
         timer?.cancel()
         (cadence.isVisible, cadence.isAway, cadence.isOnBattery, cadence.isLowPower) = (presence.isVisible, presence.isAway, presence.isOnBattery, presence.isLowPower)
         (cadence.isNotifying, cadence.isWatchingSpikes) = (isNotifying || isNotifyingLogins, isWatchingSpikes)
-        cadence.showsCost = panelQuotas(at: .now).claudeFiveHour(at: .now) == nil
+        cadence.showsCost = menuText.readsUsage(hasCurrentQuota: panelQuotas(at: .now).claudeFiveHour(at: .now) != nil)
         schedule.needsScan = !changed.isEmpty && !isLoading
         schedule.resets = quotas.flatMap(\.windows).compactMap(\.resetsAt) + accounts.flatMap(\.meters).compactMap(\.resetsAt)
         guard let next = cadence.next(schedule) else { return }
@@ -264,8 +275,7 @@ final class UsageModel {
             }
             accounts = filled
         }
-        let title = title(at: now)
-        if title != menuTitle { menuTitle = title }
+        updateTitle(at: now)
         history.record(accounts)
         notify(at: now)
         notifyLogins(at: now)
@@ -351,6 +361,7 @@ final class UsageModel {
     func rename(_ account: Account, to name: String) {
         accountNames[account.id] = name.trimmingCharacters(in: .whitespaces).isEmpty ? nil : name.trimmingCharacters(in: .whitespaces)
         UserDefaults.standard.set(accountNames, forKey: "accountNames")
+        updateTitle()
     }
 
     // MARK: 自訂服務商
@@ -411,7 +422,7 @@ final class UsageModel {
 
     /// 看 GitHub 的 main 有沒有更新。
     private func checkForUpdate() async {
-        guard let source, update == .none, Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval else { return }
+        guard let source, panelLayout.isShown(.update), update == .none, Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval else { return }
         updateCheckedAt = Date()
         do { if try await source.isAvailable(), update == .none { update = .available } }
         catch { errors.add(error.localizedDescription, from: "update check") }
@@ -479,15 +490,19 @@ final class UsageModel {
 
     func setNotifyingLogins(_ isOn: Bool) async {
         isNotifyingLogins = isOn ? await isAllowedToNotify() : false
+        // 上次可能只查了選單列用到的。
+        sweptAt = .distantPast
         UserDefaults.standard.set(isNotifyingLogins, forKey: "isNotifyingLogins")
         await sweepLogins()
     }
 
-    /// 背景平常只查 Claude 和 Codex；開了登入通知才每小時把其他家也看一次。
+    /// 背景平常只查 Claude 和 Codex；開了登入通知，或選單列有顯示其他家，才每小時看一次。
     private func sweepLogins() async {
-        guard isNotifyingLogins, Date().timeIntervalSince(sweptAt) > 3600 else { return }
+        let extra = cadence.isAway ? [] : menuText.extraProviders
+        guard isNotifyingLogins || !extra.isEmpty, Date().timeIntervalSince(sweptAt) > 3600 else { return }
         sweptAt = Date()
-        await updateAccounts { await $0.refresh(.all) }
+        let scope: AccountStore.Scope = isNotifyingLogins ? .all : .only(extra)
+        await updateAccounts { await $0.refresh(scope) }
     }
 
     private func notifyLogins(at now: Date) {
@@ -554,10 +569,27 @@ final class UsageModel {
         return snapshot.rows.filter { $0.day == day }
     }
 
-    private func title(at now: Date) -> String {
-        if let used = panelQuotas(at: now).claudeFiveHour(at: now) { return "5h \(Int(used.rounded()))%" }
-        if let block = snapshot.currentBlock(at: now, account: activeClaude?.id) { return block.costUSD.money }
-        return today.total().cost.money
+    /// 只在資料或設定改變時算，文字沒變就不更新選單列。
+    private func updateTitle(at now: Date = .now) {
+        lazy var claude = panelQuotas(at: now).first { $0.tool == "claude" && !$0.isStale(at: now) }
+        lazy var total = today.total()
+        lazy var names = accounts.menuNames(custom: accountNames, isPrivate: isPrivate)
+        let title = menuText.text { item in
+            switch item.kind {
+            case .current:
+                if let meter = claude?.windows.first(where: { $0.name == "5h" }) { return MenuPart(meter) }
+                return MenuPart((snapshot.currentBlock(at: now, account: activeClaude?.id)?.costUSD ?? total.cost).money)
+            case .cost: return MenuPart(total.cost.money)
+            case .tokens: return MenuPart("\(total.total.compact) tokens")
+            case .tightest: return accounts.tightest(at: now).map { MenuPart($0.meter, name: names[$0.account.id]) }
+            case .quota:
+                guard let id = item.account, let name = item.meter else { return nil }
+                if id == OverviewCard.activeAccount { return claude?.windows.first { $0.name == name }.map { MenuPart($0) } }
+                guard let account = accounts.first(where: { $0.id == id }) else { return nil }
+                return account.reading(name, at: now).map { MenuPart($0, name: names[id]) } ?? MenuPart(missing: name, name: names[id])
+            }
+        }
+        if title != menuTitle { menuTitle = title }
     }
 
     func refreshAccounts(_ scope: AccountStore.Scope, manual: Bool = false) async {
