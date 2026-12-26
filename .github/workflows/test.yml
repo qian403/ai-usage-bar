@@ -20,6 +20,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
+      # 測試會實際執行 ccusage。
+      - run: scripts/ccusage.sh
       # 會一起編譯與連結小工具。
       - run: swift test
       - run: |

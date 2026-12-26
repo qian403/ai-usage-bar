@@ -110,7 +110,7 @@ In code, write `loc("Resets in %@", time)` and add the same key to the catalog.
 swift test
 ```
 
-The app is a Swift package with no Xcode project and no package dependencies. `Sources/UsageCore` holds the data code, `AIUsageBar` the app, `AIUsageWidget` the widgets and `aiusage` the command. Most usage parsing is left to [ccusage](https://github.com/ccusage/ccusage), which `scripts/build.sh` downloads from npm and verifies by hash. Design notes, including how usage is matched to accounts, are in the [Chinese README](README.zh-TW.md#資料方案), and code comments are in Chinese.
+The app is a Swift package with no Xcode project and no package dependencies. `Sources/UsageCore` holds the data code, `AIUsageBar` the app, `AIUsageWidget` the widgets and `aiusage` the command. Most usage parsing is left to [ccusage](https://github.com/ccusage/ccusage), which `scripts/ccusage.sh` downloads from npm and verifies by hash. Design notes, including how usage is matched to accounts, are in the [Chinese README](README.zh-TW.md#資料方案), and code comments are in Chinese.
 
 Pushing a tag such as `v1.2.3` builds the app and creates a GitHub release.
 

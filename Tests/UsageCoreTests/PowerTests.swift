@@ -74,7 +74,6 @@ import Testing
         #expect(CCUsage.readable(["vscode", "claude-app"]) == nil)
         #expect(CCUsage.readable(["vscode", "claude"]) == ["claude"])
         #expect(CCUsage.readable(["omp"]) == ["omp", "pi"])
-        #expect(CCUsage.disabling(["codex"])["CLAUDE_CONFIG_DIR"] == "/var/empty")
     }
 
     @Test func codexRereadsFromTheFirstChange() {

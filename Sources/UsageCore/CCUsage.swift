@@ -7,19 +7,27 @@ struct CCUsage: Sendable {
     let claudeRoot: URL
 
     func run(_ arguments: [String], background: Bool = true, claudeRoot: URL? = nil, codexHome: URL? = nil, zone: String? = nil, only: Set<String>? = nil) async throws -> Data {
+        var claude = claudeRoot ?? self.claudeRoot
+        if let only, !only.contains("claude") {
+            claude = noClaude
+            try FileManager.default.createDirectory(at: claude.appending(path: "projects"), withIntermediateDirectories: true)
+        }
         // LOG_LEVEL=0 時 stderr 只有一行錯誤，不會塞滿 pipe。
-        try await runTool(binary, arguments + ["--json", "--offline", "--timezone", zone ?? TimeZone.current.identifier, "--config", config.path],
+        return try await runTool(binary, arguments + ["--json", "--offline", "--timezone", zone ?? TimeZone.current.identifier, "--config", config.path],
                           environment: ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin", "LOG_LEVEL": "0",
-                                        "CLAUDE_CONFIG_DIR": (claudeRoot ?? self.claudeRoot).path,
+                                        "CLAUDE_CONFIG_DIR": claude.path,
                                         "DO_NOT_TRACK": "1", "CCUSAGE_TELEMETRY_DISABLED": "1"].merging(Self.disabling(only)) { $1 }
                               .merging(codexHome.map { ["CODEX_HOME": $0.path] } ?? [:]) { $1 },
                           background: background)
     }
 
-    /// 用環境變數指定資料位置的工具。把沒用到的指到空資料夾，ccusage 就不必讀它們。
-    private static let locations = ["claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "opencode": "OPENCODE_DATA_DIR", "kilo": "KILO_DATA_DIR",
+    /// 不必讀 Claude 時用的空資料夾。其他工具的位置不存在就當作沒有資料，只有 Claude 會報錯，裡面一定要有 `projects`。
+    private var noClaude: URL { config.deletingLastPathComponent().appending(path: "claude-none") }
+
+    /// 用環境變數指定資料位置的工具。把沒用到的指到空資料夾，ccusage 就不必讀它們。Claude 另外處理。
+    private static let locations = ["codex": "CODEX_HOME", "opencode": "OPENCODE_DATA_DIR", "kilo": "KILO_DATA_DIR",
                                     "pi": "PI_AGENT_DIR", "antigravity": "ANTIGRAVITY_DATA_DIR"]
-    static let allButOpenCode = Set(locations.keys).subtracting(["opencode"])
+    static let allButOpenCode = Set(locations.keys).subtracting(["opencode"]).union(["claude"])
 
     /// 有變動的工具裡，要請 ccusage 讀的；nil 表示都不必。oh-my-pi 和 pi 共用一個設定。
     static func readable(_ tools: Set<String>) -> Set<String>? {

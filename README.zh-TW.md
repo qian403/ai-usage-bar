@@ -189,7 +189,7 @@ Cursor 的狀態頁已搬到 x.ai，`status.cursor.com` 會轉到上面的網址
 
 ## 更新 ccusage
 
-同時改 `scripts/build.sh` 的 `version` 與 `sha`，以及 `UsageStore.engineVersion`。版本不同時 app 會自動重建快取。
+同時改 `scripts/ccusage.sh` 的 `version` 與 `sha`，以及 `UsageStore.engineVersion`。版本不同時 app 會自動重建快取。
 
 ## 發布
 

@@ -59,6 +59,8 @@ public actor UsageStore {
     /// 每個 Claude 帳號上次算出的區間。
     private var claude: [String?: (revision: Int, blocks: [Block])] = [:]
     private var snapshot = Snapshot()
+    /// 從頭建立到一半失敗時，已經讀好的日子。重試時接著讀，不必整個重來。
+    private var rebuilt: Set<String> = []
     /// 上次算好的某一天每小時用量，以及當時那天的紀錄。
     /// `metered` 不含自行解析的工具，`readAt` 之後的小時才需要重讀。
     private var daySlots: (day: String, rows: Set<UsageRow>, slots: [HourSlot], metered: [HourSlot], readAt: Date)?
@@ -82,7 +84,8 @@ public actor UsageStore {
     public func refresh(full: Bool = false, tools: Set<String>? = nil, progress: @Sendable (Double, Snapshot) -> Void = { _, _ in }) async throws -> Snapshot {
         try pricing.writeConfig(pricing.savedOverrides())
         if tools?.contains("claude") ?? true { try archive.update() }
-        if snapshot.timeZone != TimeZone.current.identifier { snapshot = Snapshot() }
+        if snapshot.timeZone != TimeZone.current.identifier { (snapshot, rebuilt) = (Snapshot(), []) }
+        if full { rebuilt = [] }
         let today = Day.key(Date())
         let rebuild = full || snapshot.lastDay == nil || snapshot.engine != Self.engineVersion
         if rebuild {
@@ -91,14 +94,14 @@ public actor UsageStore {
             try await readBlocks(all: false)
             snapshot.timeZone = TimeZone.current.identifier
             progress(0, snapshot)
-            let activity = try await engine.activity(), days = activity.keys.sorted(by: >)
+            let activity = try await engine.activity()
+            var days = activity.keys.filter { !rebuilt.contains($0) }.sorted(by: >)
             // 最近一週先出來，之後每批多一點。
-            var done = 0
-            while done < days.count {
-                let batch = Array(days[done..<min(done + (done == 0 ? 7 : 16), days.count)])
+            while !days.isEmpty {
+                let batch = Array(days.prefix(days.count == activity.count ? 7 : 16))
                 try await read(batch, only: activity, background: false)
-                done += batch.count
-                progress(Double(done) / Double(days.count), snapshot)
+                days.removeFirst(batch.count)
+                progress(1 - Double(days.count) / Double(activity.count), snapshot)
             }
         } else if snapshot.lastDay == today, let tools {
             if let readable = CCUsage.readable(tools) { try await read([today], only: [today: readable], background: true) }
@@ -123,20 +126,23 @@ public actor UsageStore {
         }
         (snapshot.engine, snapshot.timeZone, snapshot.lastDay) = (Self.engineVersion, TimeZone.current.identifier, today)
         try JSONEncoder().encode(snapshot).write(to: cacheURL, options: .atomic)
+        rebuilt = []
         return snapshot
     }
 
-    /// `only` 是每一天要讀哪些工具，沒列出的日子全部讀。
+    /// `only` 是每一天要讀哪些工具，沒列出的日子全部讀。有一天失敗時，其他已經讀完的仍會留下。
     private func read(_ days: [String], only: [String: Set<String>] = [:], background: Bool) async throws {
         let engine = engine
-        var results: [(String, [UsageRow])] = []
-        try await withThrowingTaskGroup(of: (String, [UsageRow]).self) { group in
+        var results: [(String, [UsageRow])] = [], failure: (any Error)?
+        await withThrowingTaskGroup(of: (String, [UsageRow]).self) { group in
             var pending = days.makeIterator()
             func next() { if let day = pending.next() { group.addTask { (day, try await engine.rows(day: day, only: only[day], background: background)) } } }
             for _ in 0..<4 { next() }
-            while let result = try await group.next() {
-                results.append(result)
-                next()
+            while let result = await group.nextResult() {
+                switch result {
+                case .success(let rows): results.append(rows); if failure == nil { next() }
+                case .failure(let error): failure = failure ?? error
+                }
             }
         }
         var known: [String: String] = [:]
@@ -150,6 +156,10 @@ public actor UsageStore {
         for (day, rows) in results {
             snapshot.merge(day: day, rows.map { var row = $0; row.project = known[$0.tool + $0.session]; return row })
         }
+        // 今天還會再增加，不算讀完。
+        let today = Day.key(Date())
+        rebuilt.formUnion(results.map(\.0).filter { $0 < today })
+        if let failure { throw failure }
     }
 
     private func readBlocks(all: Bool, tools: Set<String>? = nil) async throws {

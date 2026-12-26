@@ -13,6 +13,8 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
+      # 測試會實際執行 ccusage。
+      - run: scripts/ccusage.sh
       - run: swift test
       # 沒有 Developer ID，所以用 ad hoc 簽章。不要用 Apple Development 憑證：
       # Gatekeeper 一樣會擋，而且簽章裡有開發者的真實姓名。
