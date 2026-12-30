@@ -34,7 +34,7 @@ public struct Cadence: Equatable, Sendable {
     }
     /// 狀態頁。只有打開畫面才看得到，看不到時不必勤查。
     public var serviceInterval: TimeInterval { isVisible ? 0 : 1800 }
-    /// `git fetch` 檢查新版。
+    /// 用 `git fetch` 或 GitHub Release 檢查新版。
     public var updateInterval: TimeInterval { isVisible ? 3600 : 6 * 3600 }
     /// 讓系統把喚醒和其他 app 合在一起。
     public var tolerance: TimeInterval { isVisible ? 10 : 60 }

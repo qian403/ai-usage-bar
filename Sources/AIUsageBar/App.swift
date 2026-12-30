@@ -159,12 +159,14 @@ final class UsageModel {
     /// 拖曳卡片時先不換資料，免得所有卡片一起重算而卡住。
     @ObservationIgnored var isPaused = false
 
-    enum Update: Equatable { case none, available, installing(Double?), failed(String) }
+    /// available 是原始碼有新的 commit，released 是 GitHub 有新的發布版。
+    enum Update: Equatable { case none, available, released(String), installing(Double?), failed(String) }
     private(set) var update = Update.none
 
     @ObservationIgnored private var errors = ErrorLog()
-    /// 發布版沒有原始碼資料夾，不能從 app 更新。
+    /// 自己建置的版本用 source，發布版用 release，不會兩個都有。
     @ObservationIgnored private let source = SourceUpdate(info: Bundle.main.infoDictionary ?? [:], log: .applicationSupportDirectory.appending(path: "AIUsageBar/update.log"))
+    @ObservationIgnored private let release = ReleaseUpdate(info: Bundle.main.infoDictionary ?? [:])
     @ObservationIgnored private var updateCheckedAt = Date.distantPast
     @ObservationIgnored private let store: UsageStore
     @ObservationIgnored private let accountStore = AccountStore()
@@ -468,11 +470,17 @@ final class UsageModel {
 
     // MARK: 更新
 
-    /// 看 GitHub 的 main 有沒有更新。
+    /// 看 GitHub 的 main 或 Release 有沒有更新。
     private func checkForUpdate() async {
-        guard let source, panelLayout.isShown(.update), update == .none, Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval else { return }
+        guard panelLayout.isShown(.update), release != nil || source != nil && update == .none, Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval else { return }
         updateCheckedAt = Date()
-        do { if try await source.isAvailable(), update == .none { update = .available } }
+        do {
+            if let source {
+                if try await source.isAvailable(), update == .none { update = .available }
+            } else if let release {
+                update = try await release.newerVersion().map(Update.released) ?? .none
+            }
+        }
         catch { errors.add(error.localizedDescription, from: "update check") }
     }
 

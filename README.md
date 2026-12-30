@@ -34,7 +34,7 @@ Requires Apple Silicon and macOS 27.
 
 Get `AI-Usage-Bar.zip` from [Releases](../../releases), unzip it and move the app to `/Applications`.
 
-These builds are **not notarized by Apple**, so macOS blocks the first launch. Open System Settings > Privacy & Security and click **Open Anyway**. macOS also asks for Keychain access again after each update. If you would rather not bypass that check, build the app yourself.
+These builds are **not notarized by Apple**, so macOS blocks the first launch. Open System Settings > Privacy & Security and click **Open Anyway**. When a newer release is out, the panel shows its version; click it to open the download page. After each update you need to click **Open Anyway** again, and macOS asks for Keychain access again. If you would rather not bypass that check, build the app yourself.
 
 ### Build from source
 
@@ -84,7 +84,8 @@ Undocumented endpoints can stop working at any time. When one does, that account
 - The [LiteLLM price list](https://github.com/BerriAI/litellm) on `raw.githubusercontent.com`, at most once a day and only when a model has no known price.
 - Status pages of the services checked in Settings (by default, the ones you use), at most every 10 minutes, or 30 while nothing is open: `status.claude.com`, `status.openai.com`, `www.githubstatus.com`, `status.x.ai` (Cursor and Grok), `status.kilo.ai`, `status.windsurf.com` and `status.opencode.ai`.
 
-- For builds made from source, `git fetch` in the source folder once an hour, or every 6 hours while nothing is open, using your own git sign-in. Release builds never do this.
+- For builds made from source, `git fetch` in the source folder once an hour, or every 6 hours while nothing is open, using your own git sign-in.
+- For release builds, the latest version number from `api.github.com`, on the same schedule. Hide **App updates** in Settings to turn off either check.
 
 Redirects are never followed for quota or status requests. The bundled ccusage runs offline with telemetry disabled.
 

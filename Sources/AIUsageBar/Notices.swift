@@ -48,20 +48,24 @@ struct UpdateRow: View {
     var body: some View {
         switch model.update {
         case .none: EmptyView()
-        case .available: button(loc("Update to the latest version"), icon: "arrow.down.circle")
+        case .available: button(loc("Update to the latest version"), icon: "arrow.down.circle", action: install)
+        case .released(let version):
+            button(loc("Version %@ is available", version), icon: "arrow.down.circle") { NSWorkspace.shared.open(ReleaseUpdate.page) }
         case .installing(let progress):
             HStack(spacing: 6) {
                 ProgressView(value: progress).progressViewStyle(.circular).controlSize(.mini).frame(width: 18)
                 Text(loc("Updating…")).foregroundStyle(.secondary)
             }
         case .failed(let reason):
-            button(loc("Update failed. Try again"), icon: "exclamationmark.triangle")
+            button(loc("Update failed. Try again"), icon: "exclamationmark.triangle", action: install)
             Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3).textSelection(.enabled).padding(.leading, 24).help(reason)
         }
     }
 
-    private func button(_ title: String, icon: String) -> some View {
-        Button { Task { await model.installUpdate() } } label: {
+    private func install() { Task { await model.installUpdate() } }
+
+    private func button(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon).foregroundStyle(icon == "arrow.down.circle" ? AnyShapeStyle(.tint) : AnyShapeStyle(.orange)).frame(width: 18)
                 Text(title)
