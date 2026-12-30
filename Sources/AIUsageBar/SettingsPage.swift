@@ -57,6 +57,10 @@ struct SettingsPage: View {
                     }
                 }
             }
+            Section(loc("App updates")) {
+                LabeledContent(loc("Version")) { Text(model.version).foregroundStyle(.secondary).textSelection(.enabled) }
+                if model.canCheckForUpdate { UpdateCheckRow() }
+            }
             Section {
                 Button(hasCopied ? loc("Copied") : loc("Copy diagnostics"), systemImage: hasCopied ? "checkmark" : "doc.on.doc") {
                     Task {
@@ -70,6 +74,29 @@ struct SettingsPage: View {
             }
         }
         .formStyle(.cards)
+    }
+}
+
+/// 有新版時換成和面板一樣的更新按鈕。
+private struct UpdateCheckRow: View {
+    @Environment(UsageModel.self) private var model
+
+    var body: some View {
+        if model.update != .none {
+            VStack(alignment: .leading, spacing: 4) { UpdateRow() }
+        } else {
+            HStack {
+                Button(loc("Check for updates"), systemImage: "arrow.clockwise") { Task { await model.checkForUpdate(manual: true) } }
+                    .buttonStyle(.borderless).disabled(model.updateCheck == .running)
+                Spacer(minLength: 12)
+                switch model.updateCheck {
+                case nil: EmptyView()
+                case .running: ProgressView().controlSize(.mini)
+                case .done: Text(loc("Up to date")).foregroundStyle(.secondary)
+                case .failed(let reason): Label(loc("Couldn’t check for updates"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange).help(reason)
+                }
+            }
+        }
     }
 }
 

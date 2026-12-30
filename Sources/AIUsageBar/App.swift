@@ -162,6 +162,15 @@ final class UsageModel {
     /// available 是原始碼有新的 commit，released 是 GitHub 有新的發布版。
     enum Update: Equatable { case none, available, released(String), installing(Double?), failed(String) }
     private(set) var update = Update.none
+    /// 最近一次檢查更新的結果，nil 是還沒檢查過。
+    enum UpdateCheck: Equatable { case running, done, failed(String) }
+    private(set) var updateCheck: UpdateCheck?
+    var canCheckForUpdate: Bool { source != nil || release != nil }
+    /// 自己建置的版本加上 commit，才分得出是哪一版。
+    let version: String = {
+        let info = Bundle.main.infoDictionary ?? [:], version = info["CFBundleShortVersionString"] as? String ?? "?"
+        return (info["SourceCommit"] as? String).map { "\(version) (\($0.prefix(7)))" } ?? version
+    }()
 
     @ObservationIgnored private var errors = ErrorLog()
     /// 自己建置的版本用 source，發布版用 release，不會兩個都有。
@@ -470,18 +479,22 @@ final class UsageModel {
 
     // MARK: 更新
 
-    /// 看 GitHub 的 main 或 Release 有沒有更新。
-    private func checkForUpdate() async {
-        guard panelLayout.isShown(.update), release != nil || source != nil && update == .none, Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval else { return }
-        updateCheckedAt = Date()
+    /// 看 GitHub 的 main 或 Release 有沒有更新。使用者自己按的不受間隔限制，隱藏了面板的「app 更新」也能查。
+    func checkForUpdate(manual: Bool = false) async {
+        guard manual || panelLayout.isShown(.update) && Date().timeIntervalSince(updateCheckedAt) >= cadence.updateInterval,
+              release != nil || source != nil && update == .none, updateCheck != .running else { return }
+        (updateCheckedAt, updateCheck) = (Date(), .running)
         do {
             if let source {
                 if try await source.isAvailable(), update == .none { update = .available }
             } else if let release {
                 update = try await release.newerVersion().map(Update.released) ?? .none
             }
+            updateCheck = .done
+        } catch {
+            updateCheck = .failed(error.localizedDescription)
+            errors.add(error.localizedDescription, from: "update check")
         }
-        catch { errors.add(error.localizedDescription, from: "update check") }
     }
 
     func installUpdate() async {

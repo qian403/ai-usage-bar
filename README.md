@@ -85,7 +85,7 @@ Undocumented endpoints can stop working at any time. When one does, that account
 - Status pages of the services checked in Settings (by default, the ones you use), at most every 10 minutes, or 30 while nothing is open: `status.claude.com`, `status.openai.com`, `www.githubstatus.com`, `status.x.ai` (Cursor and Grok), `status.kilo.ai`, `status.windsurf.com` and `status.opencode.ai`.
 
 - For builds made from source, `git fetch` in the source folder once an hour, or every 6 hours while nothing is open, using your own git sign-in.
-- For release builds, the latest version number from `api.github.com`, on the same schedule. Hide **App updates** in Settings to turn off either check.
+- For release builds, the latest version number from `api.github.com`, on the same schedule. Hiding **App updates** from the panel in Settings stops the automatic checks; **Check for updates** in Settings still works.
 
 Redirects are never followed for quota or status requests. The bundled ccusage runs offline with telemetry disabled.
 
