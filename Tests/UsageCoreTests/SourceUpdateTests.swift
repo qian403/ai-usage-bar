@@ -68,8 +68,11 @@ private final class Lab {
     @Test func pullsAndRunsTheInstaller() async throws {
         let lab = try await Lab(), update = try await lab.update()
         try await lab.push("two", script: "cat file > ../ran; echo '/Applications/X.app'")
+        try await lab.git("other", "tag", "v1.2.3")
+        try await lab.git("other", "push", "--quiet", "origin", "v1.2.3")
         try await update.install { _ in }
         #expect(try String(contentsOfFile: lab.home + "/ran", encoding: .utf8) == "two")
+        #expect(try await lab.git("app", "describe", "--tags") == "v1.2.3")
         #expect(update.unfinished() == nil && update.unfinished() == nil)
     }
     @Test func reportsWhyTheInstallerFailed() async throws {

@@ -48,6 +48,8 @@ public struct SourceUpdate: Sendable {
         try await git("fetch", "--quiet", "origin", "main")
         guard await isAncestor("HEAD", of: "origin/main") else { throw UpdateProblem.unpushedCommits }
         try await git("merge", "--quiet", "--ff-only", "origin/main")
+        // 只抓 main 不會帶到 tag，而 build.sh 靠 tag 決定版本號。抓不到只影響顯示，不擋更新。
+        _ = try? await git("fetch", "--quiet", "--tags", "origin")
     }
 
     private func isAncestor(_ old: String, of new: String) async -> Bool {

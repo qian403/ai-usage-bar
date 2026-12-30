@@ -29,14 +29,17 @@ mkdir -p "$widget/Contents/MacOS" "$widget/Contents/Resources"
 cp .build/release/AIUsageWidget "$widget/Contents/MacOS/"
 cp Resources/Widget-Info.plist "$widget/Contents/Info.plist"
 cp -R "$app/Contents/Resources/"*.lproj "$widget/Contents/Resources/"
-# 發布時由 tag 決定版本。小工具的版本要和 app 相同。
-if [ -n "${VERSION:-}" ]; then
+# 發布時由 tag 決定版本，自己建置的用最近的 tag，都沒有就維持 Info.plist 的。小工具的版本要和 app 相同。
+tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)
+version=${VERSION:-${tag#v}}
+if [ -n "$version" ]; then
   for plist in "$app/Contents/Info.plist" "$widget/Contents/Info.plist"; do
-    plutil -replace CFBundleShortVersionString -string "$VERSION" "$plist"
-    plutil -replace CFBundleVersion -string "$VERSION" "$plist"
+    plutil -replace CFBundleShortVersionString -string "$version" "$plist"
+    plutil -replace CFBundleVersion -string "$version" "$plist"
   done
+fi
 # 自己建置的版本記下原始碼的位置與 commit，選單裡的更新才知道從哪裡拉。
-elif commit=$(git rev-parse HEAD 2>/dev/null); then
+if [ -z "${VERSION:-}" ] && commit=$(git rev-parse HEAD 2>/dev/null); then
   plutil -insert SourceFolder -string "$PWD" "$app/Contents/Info.plist"
   plutil -insert SourceCommit -string "$commit" "$app/Contents/Info.plist"
 fi

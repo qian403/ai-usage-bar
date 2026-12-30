@@ -25,6 +25,8 @@ if ! mv "build/AI Usage Bar.app" "$app"; then
   exit 1
 fi
 rm -rf "$(dirname "$old")"
+# build/ 若在 iCloud 同步的資料夾裡，app 會被加上這個屬性，讓嚴格的簽章檢查失敗。
+xattr -dr com.apple.FinderInfo "$app" 2>/dev/null || true
 # 最後一行是安裝的位置，app 用它判斷有沒有裝完，所以要在啟動前印出來。
 echo "$app"
 open "$app"
