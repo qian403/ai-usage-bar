@@ -71,7 +71,8 @@ public extension Date {
         case .yearMonth: base.year().month(.twoDigits)
         case .month: base.month(.abbreviated)
         }
-        return formatted(format)
+        // 中文的日期和時間之間是窄空格，「12/31 15:00」看起來會像連在一起。
+        return formatted(format).replacing(/[\u{2009}\u{202F}]/, with: " ")
     }
 }
 

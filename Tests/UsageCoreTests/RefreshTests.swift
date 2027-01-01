@@ -159,6 +159,63 @@ import Testing
         }
     }
 
+    /// 「今日」從 0:00 起，「24 小時」跨過午夜；兩者共用算好的小時，紀錄沒變就不跑 ccusage。
+    @Test func rollingHoursReuseWhatIsRead() async {
+        await #expect(processExitsWith: .success) {
+            let home = try FakeHome(), now = Date(), midnight = Calendar.current.startOfDay(for: now)
+            for (index, ago) in [30.0, 23.5, 15, 9, 4, 0].enumerated() {
+                try home.claude("c\(index)", at: now - ago * 3600, tokens: 1 << (index + 4))
+                try home.codex("x\(index)", at: now - ago * 3600, tokens: 1 << (index + 12))
+            }
+            func tokens(since start: Date) -> Int {
+                [30.0, 23.5, 15, 9, 4, 0].enumerated().filter { now - $1 * 3600 >= start }.reduce(0) { $0 + 1 << ($1.offset + 4) + 1 << ($1.offset + 12) }
+            }
+            func total(_ slots: [HourSlot]) -> Int { slots.flatMap(\.rows).total().total }
+            let store = home.store(), today = HourWindow.day(Day.key(now))
+            _ = try await store.refresh()
+            let day = try await store.hours(of: today, at: now)
+            #expect(total(day) == tokens(since: midnight) && day.first?.start == midnight)
+            _ = home.takeRuns()
+            let rolling = try await store.hours(of: .last24Hours, at: now)
+            #expect(total(rolling) == tokens(since: now - 24 * 3600) && rolling.count == 25)
+            #expect(rolling.flatMap(\.rows).allSatisfy { $0.project == "/p" && !$0.session.isEmpty })
+            let settled = day.filter { $0.end <= now - 7200 }.count, first = home.takeRuns().count
+            #expect(first <= 26 - settled, "\(first)")
+
+            // 沒有新的用量：再看一次、過了整點，都不跑。
+            #expect(try await store.hours(of: .last24Hours, at: now) == rolling)
+            let later = try await store.hours(of: .last24Hours, at: now + 3600)
+            let idle = home.takeRuns()
+            #expect(later == Array(rolling.dropFirst()))
+            #expect(idle.isEmpty, "\(idle)")
+
+            // 有新的用量：只重讀最近的小時。
+            try home.claude("new", at: now, tokens: 7)
+            _ = try await store.refresh(tools: ["claude"])
+            _ = home.takeRuns()
+            #expect(total(try await store.hours(of: .last24Hours, at: now)) == total(rolling) + 7)
+            let more = home.takeRuns().count
+            #expect(more <= 3, "\(more)")
+            #expect(total(try await store.hours(of: today, at: now)) == total(day) + 7)
+            #expect(home.takeRuns().count <= 3)
+        }
+    }
+
+    /// 更新之前就先打開畫面時，還沒收進副本的 Claude 用量不能被當成沒有。
+    @Test func hoursReadBeforeAnUpdateAreNotKept() async {
+        await #expect(processExitsWith: .success) {
+            let home = try FakeHome(), now = Date()
+            try home.claude("a", at: now - 20 * 3600, tokens: 10)
+            _ = try await home.store().refresh()
+            try home.claude("b", at: now - 5 * 3600, tokens: 20)
+            let store = home.store()
+            _ = await store.load()
+            #expect(try await store.hours(of: .last24Hours, at: now).flatMap(\.rows).total().total == 10)
+            _ = try await store.refresh()
+            #expect(try await store.hours(of: .last24Hours, at: now).flatMap(\.rows).total().total == 30)
+        }
+    }
+
     /// 有一天一直讀不到時，重試只補還沒讀到的，不會每次都整個重來。
     @Test func retriesOnlyWhatIsMissing() async {
         await #expect(processExitsWith: .success) {

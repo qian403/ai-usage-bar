@@ -120,7 +120,7 @@ struct ClaudeArchive {
     }
 }
 
-/// 只含今天的 Claude 紀錄。更新時多半只有今天會變，ccusage 就不必每次讀完全部歷史。
+/// 只含今天（或最近兩天）的 Claude 紀錄。更新時多半只有今天會變，ccusage 就不必每次讀完全部歷史。
 struct ClaudeToday {
     let root: URL
     /// 哪個時區的哪一天。空白代表要從頭來。
@@ -130,11 +130,11 @@ struct ClaudeToday {
     private var read: [String: Int] = [:]
     private var projects: URL { root.appending(path: "projects") }
 
-    init(directory: URL) { root = directory.appending(path: "claude-today") }
+    init(directory: URL, name: String = "claude-today") { root = directory.appending(path: name) }
 
-    /// 接著上次讀到的地方。換日或剛啟動時從頭來。
-    mutating func update(from source: URL, day today: String) throws {
-        let manager = FileManager.default, start = Day.date(today), key = today + TimeZone.current.identifier
+    /// 接著上次讀到的地方。換日或剛啟動時從頭來。`first` 是要留的第一天，沒有就只留今天。
+    mutating func update(from source: URL, day today: String, since first: String? = nil) throws {
+        let manager = FileManager.default, start = Day.date(first ?? today), key = today + TimeZone.current.identifier
         if day != key {
             (day, read, revision) = ("", [:], revision + 1)
             if manager.fileExists(atPath: root.path) { try manager.removeItem(at: root) }

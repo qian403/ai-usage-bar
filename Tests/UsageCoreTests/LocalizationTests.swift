@@ -88,8 +88,8 @@ import Testing
         ("en_GB", "en", ["05/06, 13:05", "13:05", "05/06", "05/06", "05/06/2026", "06/2026", "Jun"]),
     ]) func datesFollowTheAppLanguage(system: String, code: String, expected: [String]) {
         let date = Day.date("2026-06-05") + 13 * 3600 + 300, locale = Localization.locale(for: code, current: twelveHour(system))
-        // 有些語言在日期和時間之間用窄空格。
-        #expect(DateText.allCases.map { date.text($0, locale: locale).replacing(/\s/, with: " ") } == expected)
+        // 日期和時間之間一律是一般空格，不用窄空格。
+        #expect(DateText.allCases.map { date.text($0, locale: locale) } == expected)
     }
     /// 日期與時間都要經過 `Date.text`，否則會變成系統的寫法。
     @Test func datesUseTheSharedText() {

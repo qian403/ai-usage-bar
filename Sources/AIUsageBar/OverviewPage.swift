@@ -142,7 +142,7 @@ private struct Tile: View, Equatable {
             Button(loc("Move later"), systemImage: "arrow.right") { shift(1) }
             Divider()
             if kind.options.contains(.span) {
-                Picker(loc("Range"), selection: $card.span) { ForEach(DateSpan.allCases, id: \.self) { Text($0.label) } }
+                Picker(loc("Range"), selection: $card.span) { ForEach(DateSpan.days, id: \.self) { Text($0.label) } }
             }
             if kind.options.contains(.metric) {
                 Picker(loc("Metric"), selection: $card.metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }

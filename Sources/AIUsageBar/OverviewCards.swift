@@ -26,7 +26,7 @@ struct OverviewCardView: View {
 
     private var limit: Int { card.size == .large ? 10 : 5 }
     private var rows: [UsageRow] {
-        let bounds = card.span.bounds(at: .now)
+        let bounds = model.bounds(of: card.span)
         return model.snapshot.rows.filtered(tool: card.tool, from: bounds.from, through: bounds.through)
     }
     private var scope: String { [card.span.label, card.tool.map(toolName)].compactMap(\.self).joined(separator: " · ") }
@@ -42,7 +42,7 @@ struct OverviewCardView: View {
             DailyHeatmap(title: heading(loc("Daily")), days: model.snapshot.rows.daily(tool: card.tool, account: account, hours: account == nil ? [] : model.hours), metric: card.metric)
                 .loadsHours(account != nil)
         case .hourHeatmap:
-            let bounds = card.span.bounds(at: .now)
+            let bounds = model.bounds(of: card.span)
             HourHeatmap(title: heading(loc("Hour of week")), detail: card.span.label, grid: model.hours.heatmap(tool: card.tool, account: account, from: bounds.from, through: bounds.through))
                 .overlay { if model.hours.isEmpty { ProgressView() } }
                 .loadsHours()

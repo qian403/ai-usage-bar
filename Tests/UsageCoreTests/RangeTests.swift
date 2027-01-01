@@ -42,7 +42,7 @@ import Testing
             since[index] = events.filter { Day.key(parseISO($0.time)!, zone(boundary.zone)) >= boundary.day }
                 .map { UsageRow(day: boundary.day, tool: $0.tool, session: $0.time, model: "m", tokens: Tokens(input: $0.tokens), cost: Double($0.tokens)) }
         }
-        return HourSlot.slots(boundaries, since: since, day: day)
+        return HourSlot.slots(boundaries, since: since)
     }
     private func hours(_ slots: [HourSlot], _ id: String, tool: String? = nil) -> [String] {
         slots.byHour(tool: tool, timeZone: zone(id)).reversed().map { "\($0.label)=\($0.total)" }
@@ -90,7 +90,7 @@ import Testing
     }
     @Test func unpricedUsageHasNoCost() {
         let row = UsageRow(day: "2026-06-15", tool: "claude", session: "s", model: "m", tokens: Tokens(output: 5), cost: nil)
-        let slots = HourSlot.slots(Array(HourSlot.boundaries(of: "2026-06-15", zone("UTC")).prefix(2)), since: [0: [row]], day: "2026-06-15")
+        let slots = HourSlot.slots(Array(HourSlot.boundaries(of: "2026-06-15", zone("UTC")).prefix(2)), since: [0: [row]])
         #expect(slots.first?.rows.first?.cost == nil && slots.byHour().first?.hasPriced == false && slots.byHour().first?.total == 5)
     }
     @Test func rangeMovesOnAtMidnight() {
@@ -104,6 +104,35 @@ import Testing
         #expect([DateSpan.d3, .d7, .d30, .d90, .all].allSatisfy { DateSpan.singleDay($0.bounds(at: now), at: now) == nil })
         #expect(DateSpan.singleDay(("2026-06-01", "2026-06-01"), at: now) == "2026-06-01" && DateSpan.singleDay(("2026-06-15", "2026-06-15"), at: now) == "2026-06-15")
         #expect(DateSpan.singleDay(("2026-06-01", "2026-06-02"), at: now) == nil)
+    }
+    /// 00:30 時，今日只有半小時，24 小時還看得到整個昨天。
+    @Test func rollingWindowCrossesMidnight() {
+        let taipei = zone("Asia/Taipei"), now = parseISO("2026-06-14T16:30:00Z")!
+        let today = HourWindow.day("2026-06-15").boundaries(at: now, taipei), rolling = HourWindow.last24Hours.boundaries(at: now, taipei)
+        #expect(Day.time(today[0].date, taipei) == "00:00" && now.timeIntervalSince(today[0].date) == 1800)
+        #expect(Day.key(rolling[0].date, taipei) == "2026-06-14" && Day.time(rolling[0].date, taipei) == "00:00")
+        #expect(rolling.count == 26 && zip(rolling, rolling.dropFirst()).allSatisfy { $1.date.timeIntervalSince($0.date) == 3600 })
+        // 兩個範圍的午夜是同一個分界，算好的小時才能共用。
+        #expect(rolling[24].date == today[0].date && rolling[25].date == today[1].date)
+    }
+    /// 從 24 小時前所在的整點算起：14:00 看得到昨天 14:00 起，14:59 也是。
+    @Test func rollingWindowStartsOnTheHour() {
+        for (now, start) in [("2026-06-15T06:00:00Z", "2026-06-14T06:00:00Z"), ("2026-06-15T06:59:59Z", "2026-06-14T06:00:00Z"), ("2026-06-15T07:00:00Z", "2026-06-14T07:00:00Z")] {
+            let range = HourWindow.last24Hours.range(at: parseISO(now)!)
+            #expect(range.lowerBound == parseISO(start)! && range.upperBound == parseISO(start)! + 25 * 3600)
+        }
+    }
+    /// 沿用的小時不讀；少一段時，那段的頭尾都要讀。還沒到的分界不讀。
+    @Test func onlyMissingHoursAreRead() {
+        let now = parseISO("2026-06-15T06:30:00Z")!, boundaries = HourWindow.last24Hours.boundaries(at: now)
+        func kept(_ range: Range<Int>) -> [Date: HourSlot] { Dictionary(uniqueKeysWithValues: range.map { (boundaries[$0].date, HourSlot(start: boundaries[$0].date, end: boundaries[$0 + 1].date, rows: [])) }) }
+        #expect(HourSlot.unread(boundaries, kept: [:], at: now) == Array(0...24))
+        #expect(HourSlot.unread(boundaries, kept: kept(0..<23), at: now) == [23, 24])
+        #expect(HourSlot.unread(boundaries, kept: kept(10..<23), at: now) == Array(0...10) + [23, 24])
+    }
+    @Test func only24HoursNeedsHourlyUsage() {
+        #expect(!DateSpan.days.contains(.h24) && DateSpan.days.count == DateSpan.allCases.count - 1)
+        #expect(Page.usage.hasLast24Hours && Page.allCases.filter(\.hasLast24Hours).allSatisfy(\.isFilterable))
     }
     /// 自行解析的工具直接用每則回應的時間分組。
     @Test func recordsCanBeGroupedByHour() {

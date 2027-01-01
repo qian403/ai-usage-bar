@@ -22,6 +22,8 @@ public enum Page: String, CaseIterable, Identifiable, Sendable {
 
     /// 工具與日期範圍的篩選對這一頁有沒有作用。
     public var isFilterable: Bool { ![.overview, .accounts, .sources, .settings].contains(self) }
+    /// 能不能選「24 小時」。其他頁的資料以日期為單位，選了就改看今日。
+    public var hasLast24Hours: Bool { [.usage, .models, .projects, .sessions].contains(self) }
     /// 重新掃描對這一頁有沒有作用。帳號額度頁有自己的重新整理。
     public var isRescannable: Bool { ![.accounts, .settings].contains(self) }
 

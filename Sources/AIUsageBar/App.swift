@@ -216,6 +216,7 @@ final class UsageModel {
         presence = Presence { [weak self] in self?.presenceChanged() }
         NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
+                self?.revision += 1
                 self?.updateTitle()
                 self?.noteChange(in: Set(adapters.map(\.id)))
             }
@@ -342,7 +343,13 @@ final class UsageModel {
         isLoadingHours = false
     }
 
-    func hours(of day: String) async throws -> [HourSlot] { try await store.hours(of: day) }
+    func hours(of window: HourWindow) async throws -> [HourSlot] { try await store.hours(of: window) }
+
+    /// 換日時 `revision` 會改變，讀過它的畫面才會跟著換到新的一天。
+    func bounds(of span: DateSpan) -> (from: String, through: String) {
+        _ = revision
+        return span.bounds(at: .now)
+    }
 
     // MARK: 快捷鍵
 

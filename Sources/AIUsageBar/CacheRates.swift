@@ -76,13 +76,14 @@ struct CacheRateView: View {
 
 /// 總覽卡片：整體與各工具的快取命中率。
 struct CacheRateCard: View {
+    @Environment(UsageModel.self) private var model
     var span: DateSpan = .d30
     var tool: String?
     var limit = 5
     @State private var rates: CacheRates?
 
     var body: some View {
-        let bounds = span.bounds(at: .now)
+        let bounds = model.bounds(of: span)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(loc("Cache hit rate")).font(.headline)

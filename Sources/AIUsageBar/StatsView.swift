@@ -8,17 +8,19 @@ func dateLabel(_ value: AxisValue, _ style: DateText) -> some AxisMark {
 }
 
 /// 工具列的範圍選單。nil 是自訂日期。
-private let pickerSpans: [DateSpan] = [.today, .d3, .d7, .d30, .d90, .all]
+private let pickerSpans: [DateSpan] = [.today, .h24, .d3, .d7, .d30, .d90, .all]
 
 struct StatsView: View {
     @Environment(UsageModel.self) private var model
     private var page: Page { get { model.page } nonmutating set { model.page = newValue } }
     @State private var tool: String?
-    @State private var span: DateSpan? = .d30
+    @State private var chosen: DateSpan? = .d30
     @State private var from = Calendar.current.date(byAdding: .day, value: -29, to: .now)!
     @State private var through = Date.now
     @State private var isPickingDates = false
     @State private var rows: [UsageRow] = []
+    @State private var hours: (window: HourWindow, slots: [HourSlot])?
+    @State private var failure: String?
 
     var body: some View {
         NavigationSplitView {
@@ -32,10 +34,11 @@ struct StatsView: View {
             content.navigationTitle(page.title).toolbar { filters }
         }
         .frame(minWidth: 960, minHeight: 680)
-        .onChange(of: span) { isPickingDates = span == nil }
+        .onChange(of: chosen) { isPickingDates = chosen == nil }
         .task(id: Query(tool: tool, from: bounds.0, through: bounds.1, revision: model.revision)) {
             rows = model.snapshot.rows.filtered(tool: tool, from: bounds.0, through: bounds.1)
         }
+        .task(id: HourQuery(window: window, revision: model.revision, isVisible: window != .last24Hours || model.isVisible)) { await loadHours() }
     }
 
     private func sidebar(_ pages: [Page]) -> some View {
@@ -45,6 +48,36 @@ struct StatsView: View {
     }
 
     private struct Query: Hashable { let tool: String?; let from, through: String; let revision: Int }
+
+    private struct HourQuery: Hashable { let window: HourWindow?; let revision: Int; let isVisible: Bool }
+
+    /// 不能看 24 小時的頁面改看今日，回到其他頁時還是 24 小時。
+    private var span: DateSpan? { chosen == .h24 && !page.hasLast24Hours ? .today : chosen }
+    /// 要用每小時用量的範圍。
+    private var window: HourWindow? {
+        if span == .h24 { return .last24Hours }
+        return page == .usage ? DateSpan.singleDay(bounds, at: .now).map(HourWindow.day) : nil
+    }
+    /// 換範圍後，新的還沒算好以前不顯示上一個範圍的。
+    private var slots: [HourSlot]? { hours.flatMap { $0.window == window ? $0.slots : nil } }
+    /// 範圍內的紀錄。
+    private var shown: [UsageRow] {
+        guard span == .h24 else { return rows }
+        return (slots ?? []).flatMap(\.rows).filter { tool == nil || $0.tool == tool }
+    }
+
+    private func loadHours() async {
+        failure = nil
+        guard let window else { return }
+        while !Task.isCancelled, window != .last24Hours || model.isVisible {
+            do { hours = (window, try await model.hours(of: window)) }
+            catch { if !Task.isCancelled { failure = error.localizedDescription } }
+            guard window == .last24Hours else { return }
+            // 時間過了整點，最舊的那個小時就要拿掉；紀錄沒變時不會跑 ccusage。
+            let now = Date.now.timeIntervalSince1970
+            try? await Task.sleep(for: .seconds(3601 - now.truncatingRemainder(dividingBy: 3600)), tolerance: .seconds(30))
+        }
+    }
 
     private var bounds: (from: String, through: String) {
         span?.bounds(at: .now) ?? (Day.key(from), Day.key(through))
@@ -59,18 +92,26 @@ struct StatsView: View {
     }
     /// 目前篩選的名稱，例如「30d · Codex」。
     private var scope: String {
-        [span?.label ?? dates, tool.map(toolName)].compactMap(\.self).joined(separator: " · ")
+        let start = span == .h24 ? slots?.first.map { loc("since %@", $0.start.text(.stamp)) } : nil
+        return [span?.label ?? dates, tool.map(toolName), start].compactMap(\.self).joined(separator: " · ")
     }
 
     @ViewBuilder private var content: some View {
+        pageContent.overlay {
+            if span == .h24, slots == nil {
+                if let failure { Text(failure).foregroundStyle(.secondary) } else { ProgressView() }
+            }
+        }
+    }
+    @ViewBuilder private var pageContent: some View {
         switch page {
         case .overview: OverviewPage()
         case .heatmap: HeatmapPage(tool: tool, bounds: bounds, scope: scope)
-        case .usage: UsagePage(rows: rows, lifetime: model.snapshot.rows, scope: scope, day: DateSpan.singleDay(bounds, at: .now), tool: tool)
-        case .models: BreakdownPage(items: rows.byModel(), title: loc("Model"))
-        case .projects: BreakdownPage(items: model.hidingNames(rows.byProject()), title: loc("Project"))
+        case .usage: UsagePage(rows: shown, lifetime: model.snapshot.rows, scope: scope, window: window, slots: slots, failure: failure, tool: tool)
+        case .models: BreakdownPage(items: shown.byModel(), title: loc("Model"))
+        case .projects: BreakdownPage(items: model.hidingNames(shown.byProject()), title: loc("Project"))
         case .efficiency: EfficiencyPage(from: bounds.0, through: bounds.1, tool: tool)
-        case .sessions: SummaryTable(items: rows.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: loc("Session"), isSession: true)
+        case .sessions: SummaryTable(items: shown.bySession().map { var item = $0; if model.isPrivate { item.project = "—" }; return item }, title: loc("Session"), isSession: true)
         case .blocks: BlocksPage(blocks: model.snapshot.blocks.filter {
             let day = Day.key($0.startTime); return day >= bounds.0 && day <= bounds.1 && (blockTool.wrappedValue == nil || $0.tool ?? "claude" == blockTool.wrappedValue)
         })
@@ -103,8 +144,8 @@ struct StatsView: View {
                     Divider()
                     ForEach(model.snapshot.rows.byTool().filter { page != .blocks || blockTools.contains($0.id) }) { Text($0.label).tag(Optional($0.id)) }
                 }
-                Picker(loc("Date range"), selection: $span) {
-                    ForEach(pickerSpans, id: \.self) { Text($0.label).tag(Optional($0)) }
+                Picker(loc("Date range"), selection: Binding { span } set: { chosen = $0 }) {
+                    ForEach(pickerSpans.filter { $0 != .h24 || page.hasLast24Hours }, id: \.self) { Text($0.label).tag(Optional($0)) }
                     Text(loc("Custom")).tag(DateSpan?.none)
                 }
                 if span == nil {
@@ -131,34 +172,34 @@ private struct UsagePage: View {
     let rows: [UsageRow]
     let lifetime: [UsageRow]
     let scope: String
-    /// 只看一天時是那一天，圖表和表格改用小時。
-    let day: String?
+    /// 只看一天或 24 小時的時候，圖表和表格改用小時。
+    let window: HourWindow?
+    /// 還沒算好時是 nil。
+    let slots: [HourSlot]?
+    let failure: String?
     let tool: String?
-    @Environment(UsageModel.self) private var model
-    @State private var hours: (day: String, slots: [HourSlot])?
-    @State private var failure: String?
     @State private var period: Period = .day
     @State private var metric: Metric = .cost
     @State private var hovered: Date?
 
     private struct Bar: Identifiable { let id, item, series: String; let color: Color; let date: Date; let value: Double }
-    private struct Query: Hashable { let day: String?; let revision: Int }
-
-    /// 換日期後，新的還沒算好以前不顯示上一個日期的。
-    private var slots: [HourSlot]? { hours.flatMap { $0.day == day ? $0.slots : nil } }
     private func items(_ tool: String?) -> [Summary] {
-        guard day == nil else { return (slots ?? []).byHour(tool: tool) }
+        guard window == nil else {
+            let items = (slots ?? []).byHour(tool: tool)
+            // 跨過午夜，同一個時刻會出現兩次，所以加上日期。
+            return window == .last24Hours ? items.map { var item = $0; item.label = date($0, \.start).text(.stamp); return item } : items
+        }
         return rows.filter { tool == nil || $0.tool == tool }.by(period).map { var item = $0; item.label = Day.date(item.id).text(period == .month ? .yearMonth : .date); return item }
     }
-    private func date(_ item: Summary) -> Date {
-        day == nil ? Day.date(item.id) : slots?.first { $0.id == item.id }?.middle ?? .distantPast
+    private func date(_ item: Summary, _ point: KeyPath<HourSlot, Date> = \.middle) -> Date {
+        window == nil ? Day.date(item.id) : slots?.first { $0.id == item.id }?[keyPath: point] ?? .distantPast
     }
 
     var body: some View {
         let table = items(tool), summary = RangeSummary(rows: rows)
         VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .lastTextBaseline, spacing: 24) {
-                figure(scope, summary.headline, size: 36)
+                figure(scope, summary.headline, size: 36).opacity(window == .last24Hours && slots == nil ? 0 : 1)
                 Spacer()
                 if scope != DateSpan.all.label { figure(DateSpan.all.label, lifetime.total(), size: 17, alignment: .trailing) }
             }
@@ -177,7 +218,7 @@ private struct UsagePage: View {
             HStack {
                 Picker(loc("Metric"), selection: $metric) { ForEach(Metric.allCases, id: \.self) { Text($0.label) } }
                 Spacer()
-                if day == nil {
+                if window == nil {
                     Picker(loc("Period"), selection: $period) {
                         Text(loc("Day")).tag(Period.day); Text(loc("Week")).tag(Period.week); Text(loc("Month")).tag(Period.month)
                     }
@@ -185,20 +226,15 @@ private struct UsagePage: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: false, vertical: true)
             chart(table).frame(minHeight: 190, maxHeight: 230).overlay {
-                if rows.isEmpty { Text(loc("No usage")).foregroundStyle(.secondary) }
-                else if day != nil, slots == nil {
+                if window == .last24Hours, slots == nil {}
+                else if rows.isEmpty { Text(loc("No usage")).foregroundStyle(.secondary) }
+                else if window != nil, slots == nil {
                     if let failure { Text(failure).foregroundStyle(.secondary) } else { ProgressView() }
                 }
             }
-            SummaryTable(items: table, title: day == nil ? loc("Date") : loc("Hour"), sortKey: \.id, order: [KeyPathComparator(\.id, order: .reverse)])
+            SummaryTable(items: table, title: window == nil ? loc("Date") : loc("Hour"), sortKey: \.id, order: [KeyPathComparator(\.id, order: .reverse)])
         }
         .padding([.horizontal, .top], 20)
-        .task(id: Query(day: day, revision: model.revision)) {
-            failure = nil
-            guard let day else { return }
-            do { (hours, failure) = ((day, try await model.hours(of: day)), nil) }
-            catch { if !Task.isCancelled { failure = error.localizedDescription } }
-        }
     }
 
     private func figure(_ label: String, _ total: Summary, size: CGFloat, alignment: HorizontalAlignment = .leading) -> some View {
@@ -226,10 +262,9 @@ private struct UsagePage: View {
     }
 
     @ViewBuilder private func chart(_ table: [Summary]) -> some View {
-        if let day {
-            // 一律畫出整天，看得出現在是幾點。
-            let start = Day.date(day)
-            plot(table).chartXScale(domain: start...Calendar.mondayFirst.date(byAdding: .day, value: 1, to: start)!)
+        if let window {
+            // 一律畫出整段，看得出現在是幾點。
+            plot(table).chartXScale(domain: window.range(at: .now))
         } else {
             plot(table)
         }
@@ -240,19 +275,19 @@ private struct UsagePage: View {
         var seen = Set<String>()
         let series = bars.filter { seen.insert($0.series).inserted }
         let selected = hovered.flatMap { date in
-            let id = day == nil ? period.start(of: Day.key(date)) : slots?.first { $0.start <= date && date < $0.end }?.id
+            let id = window == nil ? period.start(of: Day.key(date)) : slots?.first { $0.start <= date && date < $0.end }?.id
             return table.first { $0.id == id }
         }
         return Chart {
             ForEach(bars) {
-                (day == nil
+                (window == nil
                     ? BarMark(x: .value(loc("Date"), $0.date, unit: period.component, calendar: .mondayFirst), y: .value(metric.label, $0.value), width: .ratio(0.7))
                     : BarMark(x: .value(loc("Hour"), $0.date), y: .value(metric.label, $0.value), width: .fixed(18)))
                     .foregroundStyle(by: .value(loc("Category"), $0.series))
                     .opacity(selected == nil || $0.item == selected?.id ? 1 : 0.4)
             }
             if let selected {
-                (day == nil ? RuleMark(x: .value(loc("Date"), date(selected), unit: period.component, calendar: .mondayFirst)) : RuleMark(x: .value(loc("Hour"), date(selected))))
+                (window == nil ? RuleMark(x: .value(loc("Date"), date(selected), unit: period.component, calendar: .mondayFirst)) : RuleMark(x: .value(loc("Hour"), date(selected))))
                     .foregroundStyle(.clear)
                     .annotation(position: .top, spacing: 0, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
                         tooltip(selected, bars.filter { $0.item == selected.id && $0.value > 0 })
@@ -264,10 +299,10 @@ private struct UsagePage: View {
         .chartXSelection(value: $hovered)
         .chartXAxis {
             // 週的預設刻度以週日起算，和表格的週一不同；月的預設刻度會重複同一個月。所以都自己給。
-            if day != nil {
+            if window != nil {
                 AxisMarks(values: .stride(by: .hour, count: 3)) { value in
                     AxisGridLine()
-                    AxisValueLabel { if let date = value.as(Date.self) { Text(Day.time(date)) } }
+                    AxisValueLabel { if let date = value.as(Date.self) { Text(hourLabel(date)) } }
                 }
             } else if period != .day {
                 let step = max(1, table.count / 8)
@@ -287,6 +322,12 @@ private struct UsagePage: View {
                 AxisValueLabel { if let v = value.as(Double.self) { Text(metric == .cost ? v.axisMoney : Int(v).compact) } }
             }
         }
+    }
+
+    /// 24 小時的圖在午夜標日期，看得出從哪裡開始是今天。
+    private func hourLabel(_ date: Date) -> String {
+        let time = Day.time(date)
+        return window == .last24Hours && time == "00:00" ? date.text(.day) : time
     }
 
     /// 範圍長到會跨年時改標年月，避免同樣的月日分不清是哪一年。

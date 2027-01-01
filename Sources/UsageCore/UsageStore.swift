@@ -75,9 +75,14 @@ public actor UsageStore {
     private var snapshot = Snapshot()
     /// 從頭建立到一半失敗時，已經讀好的日子。重試時接著讀，不必整個重來。
     private var rebuilt: Set<String> = []
-    /// 上次算好的某一天每小時用量，以及當時那天的紀錄。
-    /// `metered` 不含自行解析的工具，`readAt` 之後的小時才需要重讀。
-    private var daySlots: (day: String, rows: Set<UsageRow>, slots: [HourSlot], metered: [HourSlot], readAt: Date)?
+    /// 上次算好的每小時用量，以及當時那幾天的紀錄。
+    private var lastSlots: (window: HourWindow, rows: Set<UsageRow>, slots: [HourSlot])?
+    /// 最近一天裡不會再變的小時，依開始時間找。不含自行解析的工具。
+    private var settled: [Date: HourSlot] = [:]
+    /// 昨天與今天的 Claude 紀錄，看「24 小時」時才建立。
+    private var claudeRecent: ClaudeToday
+    /// 上次更新的時間。在那之後的 Claude 紀錄可能還沒收進副本。
+    private var refreshedAt = Date.distantPast
     private var cacheURL: URL { directory.appending(path: "usage.json") }
 
     public init(binary: URL, directory: URL) {
@@ -86,6 +91,7 @@ public actor UsageStore {
         archive = ClaudeArchive(directory: directory)
         routes = RouteLog(directory: directory)
         claudeToday = ClaudeToday(directory: directory)
+        claudeRecent = ClaudeToday(directory: directory, name: "claude-recent")
         engine = CCUsage(binary: binary, config: pricing.configURL, claudeRoot: archive.root)
     }
 
@@ -98,7 +104,9 @@ public actor UsageStore {
     /// `tools` 是紀錄有變動的工具，其他的沿用上次讀到的；nil 是全部重讀。
     public func refresh(full: Bool = false, tools: Set<String>? = nil, progress: @Sendable (Double, Snapshot) -> Void = { _, _ in }) async throws -> Snapshot {
         try pricing.writeConfig(pricing.savedOverrides())
+        let startedAt = Date()
         if tools?.contains("claude") ?? true { try archive.update() }
+        refreshedAt = startedAt
         if snapshot.timeZone != TimeZone.current.identifier { (snapshot, rebuilt) = (Snapshot(), []) }
         if full { rebuilt = [] }
         let today = Day.key(Date())
@@ -137,7 +145,7 @@ public actor UsageStore {
         let priced = isChecked ? [] : await pricing.update(missing: models)
         priceCheck = isChecked ? priceCheck : (models, Date())
         if !priced.isEmpty {
-            (claude, codex, daySlots) = ([:], [:], nil)
+            (claude, codex, lastSlots, settled) = ([:], [:], nil, [:])
             try await read(Set(unpriced.filter { priced.contains(Pricing.bareName($0.model)) }.map(\.day)).sorted(), background: true)
         }
 
@@ -329,21 +337,28 @@ public actor UsageStore {
         return buckets
     }
 
-    /// 某一天每小時的用量，含費用與 token 種類。那天的紀錄沒變就沿用上次的結果。
-    public func hours(of day: String) async throws -> [HourSlot] {
-        let rows = Set(snapshot.rows.filter { $0.day == day })
+    /// 一段時間裡每小時的用量，含費用與 token 種類。紀錄沒變就沿用上次的結果，不跑 ccusage。
+    public func hours(of window: HourWindow, at now: Date = Date()) async throws -> [HourSlot] {
+        let boundaries = window.boundaries(at: now), start = boundaries[0].date, today = Day.key(now), engine = engine
+        let isRolling = window == .last24Hours, isLive = isRolling || window == .day(today), first = Day.key(start)
+        let rows = Set(snapshot.rows.filter { $0.day >= first && $0.day <= (isRolling ? today : first) })
         guard !rows.isEmpty else { return [] }
-        if let daySlots, daySlots.day == day, daySlots.rows == rows { return daySlots.slots }
-        let boundaries = HourSlot.boundaries(of: day, .current), now = Date(), engine = engine
-        // 過去的小時不會再變，從上次讀到的前一小時接下去就好。
-        let last = daySlots.flatMap { old in old.day == day && old.readAt < boundaries.last!.date ? boundaries.lastIndex { $0.date <= old.readAt - 3600 } : nil } ?? 0
-        let first = min(last, daySlots?.metered.count ?? 0), kept = first > 0 ? Array(daySlots!.metered.prefix(first)) : [], rest = Array(boundaries[first...])
-        let isToday = day == Day.key(now), claudeRoot = isToday ? claudeToday.root : nil
-        if isToday { try claudeToday.update(from: archive.projects, day: day) }
+        if let lastSlots, lastSlots.window == window, lastSlots.rows.filter({ $0.day >= first }) == rows { return lastSlots.slots.filter { $0.start >= start } }
+        var claudeRoot: URL?
+        if isRolling {
+            // 從昨天 0 點留起，同一天裡視窗往後移也不必重來。
+            try claudeRecent.update(from: archive.projects, day: today, since: Day.key(Day.date(today) - 43_200))
+            claudeRoot = claudeRecent.root
+        } else if isLive {
+            try claudeToday.update(from: archive.projects, day: today)
+            claudeRoot = claudeToday.root
+        }
+        // 過去的小時不會再變。「今日」和「24 小時」共用，換著看不必重讀。
+        let kept = isLive ? settled : [:], readAt = min(now, refreshedAt)
         var since: [Int: [UsageRow]] = [:]
         try await withThrowingTaskGroup(of: (Int, [UsageRow]).self) { group in
-            var pending = rest.enumerated().filter { $0.element.date <= now }.makeIterator()
-            func next() { if let (index, boundary) = pending.next() { group.addTask { (index, try await engine.rows(since: boundary, claudeRoot: claudeRoot)) } } }
+            var pending = HourSlot.unread(boundaries, kept: kept, at: now).makeIterator()
+            func next() { if let index = pending.next() { group.addTask { [claudeRoot] in (index, try await engine.rows(since: boundaries[index], claudeRoot: claudeRoot)) } } }
             for _ in 0..<4 { next() }
             while let (index, rows) = try await group.next() {
                 try Task.checkCancellation()
@@ -351,18 +366,27 @@ public actor UsageStore {
                 next()
             }
         }
-        let metered = kept + HourSlot.slots(rest, since: since, day: day)
-        var slots = metered
+        var slots = HourSlot.slots(boundaries, since: since, kept: kept)
+        if isLive {
+            // 多留一小時，寫入比回應晚的才不會漏。
+            settled = settled.merging(slots.map { ($0.start, $0) }) { $1 }.filter { $0.value.end <= readAt - 3600 && $0.key >= now - 26 * 3600 }
+        }
         // 自行解析的工具有每則回應的時間，直接分到各小時。
         let records = adapters.flatMap { adapter in
-            adapter.records(modifiedSince: boundaries[0].date) { time in slots.firstIndex { $0.start <= time && time < $0.end }.map(String.init) ?? "" }
+            adapter.records(modifiedSince: start) { time in slots.firstIndex { $0.start <= time && time < $0.end }.map(String.init) ?? "" }
         }
         for var row in records {
             guard let index = Int(row.day) else { continue }
-            row.day = day
+            row.day = Day.key(slots[index].start)
             slots[index].rows.append(row)
         }
-        daySlots = (day, rows, slots, metered, now)
+        let projects = Dictionary(rows.map { ($0.tool + $0.session, $0.project) }) { $0 ?? $1 }
+        for index in slots.indices {
+            for row in slots[index].rows.indices where slots[index].rows[row].project == nil {
+                slots[index].rows[row].project = projects[slots[index].rows[row].tool + slots[index].rows[row].session] ?? nil
+            }
+        }
+        lastSlots = (window, rows, slots)
         return slots
     }
 

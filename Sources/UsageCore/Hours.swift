@@ -54,17 +54,24 @@ enum HourMath {
     }
 }
 
-/// 某一天裡的一個小時，以及那段時間的用量。
+/// 一個小時，以及那段時間的用量。
 /// 時區和 UTC 差半小時的地方，第一段和最後一段只有半小時，其餘從半點開始，因為 ccusage 只能從整點時區的午夜切。
 public struct HourSlot: Equatable, Sendable {
     public var start, end: Date
-    /// 依工具與模型合計，不分工作階段。
     public var rows: [UsageRow]
     public var id: String { String(Int(start.timeIntervalSince1970)) }
     public var middle: Date { start + end.timeIntervalSince(start) / 2 }
 
     /// 某個時刻，以及讓它成為午夜的時區與日期。
-    struct Boundary: Equatable { var date: Date; var zone, day: String }
+    struct Boundary: Equatable {
+        var date: Date; var zone, day: String
+        init(date: Date, zone: String, day: String) { (self.date, self.zone, self.day) = (date, zone, day) }
+        /// 自 1970 年起算的第幾個小時。
+        init(hour: Int) {
+            (zone, day) = HourMath.midnight(at: hour)
+            date = Date(timeIntervalSince1970: Double(hour) * 3600)
+        }
+    }
 
     /// 一天的每個分界，頭尾是當地的午夜。日光節約時間切換的那天會是 23 或 25 段。
     static func boundaries(of day: String, _ timeZone: TimeZone) -> [Boundary] {
@@ -72,29 +79,36 @@ public struct HourSlot: Equatable, Sendable {
         let end = Day.date(next, timeZone)
         let hours = (Int(start.timeIntervalSince1970 / 3600) + 1)..<Int((end.timeIntervalSince1970 / 3600).rounded(.up))
         return [Boundary(date: start, zone: timeZone.identifier, day: day)]
-            + hours.map { let (zone, day) = HourMath.midnight(at: $0); return Boundary(date: Date(timeIntervalSince1970: Double($0) * 3600), zone: zone, day: day) }
+            + hours.map(Boundary.init(hour:))
             + [Boundary(date: end, zone: timeZone.identifier, day: next)]
     }
 
     /// `since[i]` 是第 i 個分界之後的全部用量，相鄰的相減就是那一段的用量。還沒到的分界沒有資料。
-    static func slots(_ boundaries: [Boundary], since: [Int: [UsageRow]], day: String) -> [HourSlot] {
+    /// `kept` 是沿用的小時，依開始時間找。
+    static func slots(_ boundaries: [Boundary], since: [Int: [UsageRow]], kept: [Date: HourSlot] = [:]) -> [HourSlot] {
         zip(boundaries, boundaries.dropFirst()).enumerated().compactMap { index, pair in
+            if let old = kept[pair.0.date], old.end == pair.1.date { return old }
             guard let from = since[index] else { return nil }
-            return HourSlot(start: pair.0.date, end: pair.1.date, rows: subtract(since[index + 1] ?? [], from: from, day: day))
+            return HourSlot(start: pair.0.date, end: pair.1.date, rows: subtract(since[index + 1] ?? [], from: from, day: Day.key(pair.0.date)))
         }
     }
+    /// 已經開始、又沒有沿用的小時，頭尾的分界都要讀。
+    static func unread(_ boundaries: [Boundary], kept: [Date: HourSlot], at now: Date) -> [Int] {
+        let missing = boundaries.indices.dropLast().filter { kept[boundaries[$0].date]?.end != boundaries[$0 + 1].date }
+        return Set(missing.flatMap { [$0, $0 + 1] }).filter { boundaries[$0].date <= now }.sorted()
+    }
 
-    private struct Key: Hashable { var tool, model: String }
+    private struct Key: Hashable { var tool, session, model: String }
     private static func subtract(_ later: [UsageRow], from rows: [UsageRow], day: String) -> [UsageRow] {
         func totals(_ rows: [UsageRow]) -> [Key: Summary] {
-            rows.reduce(into: [:]) { $0[Key(tool: $1.tool, model: $1.model), default: Summary(id: "", label: "")].add($1) }
+            rows.reduce(into: [:]) { $0[Key(tool: $1.tool, session: $1.session, model: $1.model), default: Summary(id: "", label: "")].add($1) }
         }
         let later = totals(later)
         return totals(rows).compactMap { key, total in
             let rest = later[key], tokens = total.tokens - (rest?.tokens ?? Tokens())
             let used = Tokens(input: max(0, tokens.input), output: max(0, tokens.output), cacheWrite: max(0, tokens.cacheWrite), cacheRead: max(0, tokens.cacheRead))
             guard used.total > 0 else { return nil }
-            return UsageRow(day: day, tool: key.tool, session: "", model: key.model, tokens: used, cost: total.hasPriced ? max(0, total.cost - (rest?.cost ?? 0)) : nil)
+            return UsageRow(day: day, tool: key.tool, session: key.session, model: key.model, tokens: used, cost: total.hasPriced ? max(0, total.cost - (rest?.cost ?? 0)) : nil, lastActivity: total.lastActivity)
         }
     }
 }

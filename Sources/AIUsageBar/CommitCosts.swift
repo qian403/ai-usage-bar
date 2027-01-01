@@ -68,7 +68,7 @@ struct CommitCostCard: View {
     @State private var costs: CommitCosts?
 
     var body: some View {
-        let bounds = span.bounds(at: .now)
+        let bounds = model.bounds(of: span)
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(loc("Cost per commit")).font(.headline)
